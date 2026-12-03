@@ -22,7 +22,7 @@ WORKSPACE MODEL
   '/', '.', and ':' in the supplied name become '_'.
 
 COMMANDS
-  --session  Open a workspace in a named tmux session.
+  --session  Open a workspace in a <project>_<worktree> tmux session.
   --window   Create a workspace and open a shell in a named window in the
              current tmux session. Must be run from inside tmux.
   --reattach Reopen an existing workspace without creating or rebasing it.
@@ -120,6 +120,10 @@ pick_worktree() {
     done < <(git worktree list --porcelain -z) | fzf --read0 --prompt='Worktree> '
 }
 
+session_name() {
+    printf '%s_%s' "${repo_root##*/}" "$1" | tr '.:' '__'
+}
+
 resolve_commit() {
     git rev-parse --verify --quiet --end-of-options "$1^{commit}"
 }
@@ -185,7 +189,7 @@ create_workspace() {
         die "--window must be run from inside a tmux session"
     fi
 
-    local selected rc
+    local selected session rc
     if [[ -z $workspace ]]; then
         command -v fzf >/dev/null || die "required command not found: fzf"
         selected=$(pick_worktree) || {
@@ -202,9 +206,13 @@ create_workspace() {
         if [[ $reattach == true ]]; then require_workspace "$workspace"; fi
     fi
 
+    session=$(session_name "$workspace")
     if [[ $reattach == true ]]; then
         if [[ $mode == --session ]]; then
-            open_session "$selected" "$workspace" "${launch_command[@]}"
+            if tmux has-session -t "=$session" 2>/dev/null; then
+                session_matches "$session" "$selected" || die "session belongs to a different directory: $session"
+            fi
+            open_session "$selected" "$session" "${launch_command[@]}"
         else
             local window_id window_name
             while IFS=' ' read -r window_id window_name; do
@@ -220,8 +228,8 @@ create_workspace() {
     fi
     [[ ! -e $selected ]] || die "workspace path already exists: $selected (use --reattach to reopen it)"
 
-    if [[ $mode == --session ]] && tmux has-session -t="$workspace" 2> /dev/null; then
-        die "tmux session already exists: $workspace"
+    if [[ $mode == --session ]] && tmux has-session -t="$session" 2> /dev/null; then
+        die "tmux session already exists: $session"
     fi
 
     local base_revision commit
@@ -247,11 +255,15 @@ create_workspace() {
     fi
 
     if [[ $mode == --session ]]; then
-        open_session "$selected" "$workspace" "${launch_command[@]}"
+        open_session "$selected" "$session" "${launch_command[@]}"
     else
         tmux new-window -n "$workspace" -c "$selected" "${launch_command[@]}" \; \
             set-window-option automatic-rename off
     fi
+}
+
+session_matches() {
+    [[ $(tmux display-message -p -t "=$1:" '#{session_path}') == "$2" ]]
 }
 
 close_workspace() {
@@ -269,12 +281,12 @@ close_workspace() {
     git -C "$directory" status --short --branch || die "could not read workspace status"
 
     local -a targets=()
-    local session_target=''
-    local target
+    local session session_target='' target=''
+    session=$(session_name "$workspace")
     if command -v tmux > /dev/null; then
-        if tmux has-session -t "=$workspace" 2> /dev/null; then
-            session_target=$workspace
-            targets=("session:$workspace")
+        if tmux has-session -t "=$session" 2>/dev/null && session_matches "$session" "$directory"; then
+            session_target=$session
+            targets=("session:$session")
         fi
 
         local window_target
@@ -315,7 +327,7 @@ close_workspace() {
     git -C "$repo_root" worktree remove -- "$directory" || die "worktree not removed; tmux target was left open"
 
     if [[ $target == session:* ]]; then
-        tmux kill-session -t "=$workspace" || die "could not kill tmux session: $workspace"
+        tmux kill-session -t "=$session" || die "could not kill tmux session: $session"
     elif [[ $target == window:* ]]; then
         tmux kill-window -t "${target#window:}" || die "could not kill tmux window: ${target#window:}"
     fi

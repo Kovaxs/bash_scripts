@@ -38,6 +38,7 @@ class WorkspaceLaunchTests(unittest.TestCase):
             "TEST_SESSION_EXISTS": "0",
             "TEST_WINDOWS": "",
             "TEST_PICK": str(self.workspace),
+            "TEST_SESSION_PATH": str(self.workspace),
         }
         for name, content in {
             "tmux": '''#!/usr/bin/env python3
@@ -49,6 +50,8 @@ if args[0] == "has-session":
     sys.exit(0 if os.environ["TEST_SESSION_EXISTS"] == "1" else 1)
 if args[0] == "list-windows":
     print(os.environ["TEST_WINDOWS"])
+if args[0] == "display-message":
+    print(os.environ["TEST_SESSION_PATH"] if args[-1] == "#{session_path}" else os.getenv("TEST_CURRENT", ""))
 ''',
             "fzf": '''#!/usr/bin/env python3
 import os, sys
@@ -105,31 +108,36 @@ sys.stdout.buffer.write(pick + b"\\n")
         self.assertIn(["new-window", "-n", external.name, "-c", str(external), "ls",
                        ";", "set-window-option", "automatic-rename", "off"], self.calls())
         self.assert_ok(self.run_wt("--session", "--reattach", cwd=external, TEST_PICK=str(self.repo)))
-        self.assertIn(["new-session", "-ds", "test repo", "-c", str(self.repo)], self.calls())
+        self.assertIn(["new-session", "-ds", "test repo_test repo", "-c", str(self.repo)], self.calls())
 
     def test_picker_cancellation(self):
         for mode in ("--session", "--window"):
             self.assert_ok(self.wt(mode, "--reattach", TEST_PICK=""))
         self.assertEqual(self.calls(), [])
 
+    def test_session_name_collision_does_not_switch(self):
+        result = self.wt("--session", "--reattach", TEST_SESSION_EXISTS="1", TEST_SESSION_PATH="/other")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(c[0] == "switch-client" for c in self.calls()))
+
     def test_session_switches_to_existing(self):
         self.assert_ok(self.wt("--session", "--reattach", "feat-ui", TEST_SESSION_EXISTS="1"))
-        self.assertIn(["switch-client", "-t", "feat-ui"], self.calls())
+        self.assertIn(["switch-client", "-t", "test repo_feat-ui"], self.calls())
         self.assertFalse(any(call[0] == "new-session" for call in self.calls()))
 
     def test_session_attaches_outside_tmux(self):
         self.assert_ok(self.wt("--session", "--reattach", "feat-ui", TMUX="", TEST_SESSION_EXISTS="1"))
-        self.assertIn(["attach-session", "-t", "feat-ui"], self.calls())
+        self.assertIn(["attach-session", "-t", "test repo_feat-ui"], self.calls())
 
     def test_session_creates_missing_target(self):
         self.assert_ok(self.wt("--session", "--reattach", "feat-ui"))
-        self.assertIn(["new-session", "-ds", "feat-ui", "-c", str(self.workspace)], self.calls())
+        self.assertIn(["new-session", "-ds", "test repo_feat-ui", "-c", str(self.workspace)], self.calls())
 
     def test_session_starts_without_tmux_server(self):
         pgrep = Path(self.env["PATH"].split(":")[0]) / "pgrep"
         pgrep.write_text("#!/bin/sh\nexit 1\n")
         self.assert_ok(self.wt("--session", "--reattach", "feat-ui", TMUX=""))
-        self.assertEqual(self.calls(), [["new-session", "-s", "feat-ui", "-c", str(self.workspace)]])
+        self.assertIn(["new-session", "-s", "test repo_feat-ui", "-c", str(self.workspace)], self.calls())
 
     def test_window_selects_exact_name(self):
         self.assert_ok(self.wt("--window", "--reattach", "feat-ui", TEST_WINDOWS="@1 feat-ui-other\n@2 feat-ui"))
@@ -142,7 +150,7 @@ sys.stdout.buffer.write(pick + b"\\n")
 
     def test_session_accepts_tool_without_separator(self):
         self.assert_ok(self.wt("--session", "--reattach", "feat-ui", "tig"))
-        self.assertIn(["new-session", "-ds", "feat-ui", "-c", str(self.workspace), "tig"], self.calls())
+        self.assertIn(["new-session", "-ds", "test repo_feat-ui", "-c", str(self.workspace), "tig"], self.calls())
 
     def test_window_passes_command_arguments_unchanged(self):
         args = ["printf", "%s\\n", "two words", "*.py", "$HOME", "", "--from"]
@@ -159,7 +167,8 @@ sys.stdout.buffer.write(pick + b"\\n")
 
     def test_existing_session_does_not_restart_command(self):
         self.assert_ok(self.wt("--session", "--reattach", "feat-ui", "btop", TEST_SESSION_EXISTS="1"))
-        self.assertEqual(self.calls(), [["has-session", "-t=feat-ui"], ["switch-client", "-t", "feat-ui"]])
+        self.assertIn(["switch-client", "-t", "test repo_feat-ui"], self.calls())
+        self.assertFalse(any(c[0] == "new-session" for c in self.calls()))
 
     def test_existing_window_does_not_restart_command(self):
         self.assert_ok(self.wt("--window", "--reattach", "feat-ui", "top", TEST_WINDOWS="@2 feat-ui"))
@@ -169,11 +178,11 @@ sys.stdout.buffer.write(pick + b"\\n")
         pgrep = Path(self.env["PATH"].split(":")[0]) / "pgrep"
         pgrep.write_text("#!/bin/sh\nexit 1\n")
         self.assert_ok(self.wt("--session", "--reattach", "feat-ui", "--", "ls", "-la", TMUX=""))
-        self.assertEqual(self.calls(), [["new-session", "-s", "feat-ui", "-c", str(self.workspace), "ls", "-la"]])
+        self.assertIn(["new-session", "-s", "test repo_feat-ui", "-c", str(self.workspace), "ls", "-la"], self.calls())
 
     def test_empty_separator_opens_shell(self):
         self.assert_ok(self.wt("--session", "--reattach", "feat-ui", "--"))
-        self.assertIn(["new-session", "-ds", "feat-ui", "-c", str(self.workspace)], self.calls())
+        self.assertIn(["new-session", "-ds", "test repo_feat-ui", "-c", str(self.workspace)], self.calls())
 
     def test_command_requires_workspace_before_separator(self):
         result = self.wt("--window", "--", "ls")
@@ -189,7 +198,7 @@ sys.stdout.buffer.write(pick + b"\\n")
                 self.assert_ok(self.run_wt(mode, name))
                 self.assertTrue(directory.is_dir())
                 if mode == "--session":
-                    expected = ["new-session", "-ds", name, "-c", str(directory)]
+                    expected = ["new-session", "-ds", f"test repo_{name}", "-c", str(directory)]
                 else:
                     expected = ["new-window", "-n", name, "-c", str(directory),
                                 ";", "set-window-option", "automatic-rename", "off"]
@@ -208,7 +217,7 @@ sys.stdout.buffer.write(pick + b"\\n")
                 self.assertEqual(self.git("rev-parse", "HEAD", cwd=directory).stdout, base)
                 self.assertEqual(self.git("branch", "--show-current", cwd=directory).stdout.strip(), name)
                 if mode == "--session":
-                    expected = ["new-session", "-ds", name, "-c", str(directory), "ls", "-la"]
+                    expected = ["new-session", "-ds", f"test repo_{name}", "-c", str(directory), "ls", "-la"]
                 else:
                     expected = ["new-window", "-n", name, "-c", str(directory), "ls", "-la",
                                 ";", "set-window-option", "automatic-rename", "off"]
@@ -216,7 +225,7 @@ sys.stdout.buffer.write(pick + b"\\n")
 
     def test_flag_can_follow_name(self):
         self.assert_ok(self.wt("--session", "feat-ui", "--reattach"))
-        self.assertIn(["switch-client", "-t", "feat-ui"], self.calls())
+        self.assertIn(["switch-client", "-t", "test repo_feat-ui"], self.calls())
 
     def test_from_is_incompatible(self):
         result = self.wt("--session", "--reattach", "feat-ui", "--from", "HEAD")
@@ -276,7 +285,7 @@ sys.stdout.buffer.write(pick + b"\\n")
         self.assertFalse(any(c[0].startswith("kill-") for c in self.calls()))
         tip = self.commit_file(self.workspace, "work.txt", "keep this")
         self.assert_ok(close("feat-ui"))
-        self.assertIn(["kill-session", "-t", "=feat-ui"], self.calls())
+        self.assertIn(["kill-session", "-t", "=test repo_feat-ui"], self.calls())
         self.assertFalse(self.workspace.exists())
         self.assertEqual(self.git("rev-parse", "feat-ui").stdout, tip)
         self.assert_ok(self.run_wt("--window", "feat-ui"))
