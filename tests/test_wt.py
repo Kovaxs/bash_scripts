@@ -37,6 +37,7 @@ class WorkspaceLaunchTests(unittest.TestCase):
             "TMUX_LOG": str(self.log),
             "TEST_SESSION_EXISTS": "0",
             "TEST_WINDOWS": "",
+            "TEST_PICK": str(self.workspace),
         }
         for name, content in {
             "tmux": '''#!/usr/bin/env python3
@@ -48,6 +49,16 @@ if args[0] == "has-session":
     sys.exit(0 if os.environ["TEST_SESSION_EXISTS"] == "1" else 1)
 if args[0] == "list-windows":
     print(os.environ["TEST_WINDOWS"])
+''',
+            "fzf": '''#!/usr/bin/env python3
+import os, sys
+paths = sys.stdin.buffer.read().split(b"\\0")
+pick = os.fsencode(os.environ["TEST_PICK"])
+if not pick:
+    sys.exit(130)
+if pick not in paths:
+    sys.exit(2)
+sys.stdout.buffer.write(pick + b"\\n")
 ''',
             "pgrep": "#!/bin/sh\necho 123\n",
         }.items():
@@ -85,6 +96,21 @@ if args[0] == "list-windows":
 
     def assert_ok(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_picker_from_linked_checkout(self):
+        external = self.repo.parent / "other checkout"
+        self.git("worktree", "add", "--detach", str(external))
+        self.assert_ok(self.run_wt("--window", "--reattach", "--", "ls", cwd=self.workspace,
+                                   TEST_PICK=str(external)))
+        self.assertIn(["new-window", "-n", external.name, "-c", str(external), "ls",
+                       ";", "set-window-option", "automatic-rename", "off"], self.calls())
+        self.assert_ok(self.run_wt("--session", "--reattach", cwd=external, TEST_PICK=str(self.repo)))
+        self.assertIn(["new-session", "-ds", "test repo", "-c", str(self.repo)], self.calls())
+
+    def test_picker_cancellation(self):
+        for mode in ("--session", "--window"):
+            self.assert_ok(self.wt(mode, "--reattach", TEST_PICK=""))
+        self.assertEqual(self.calls(), [])
 
     def test_session_switches_to_existing(self):
         self.assert_ok(self.wt("--session", "--reattach", "feat-ui", TEST_SESSION_EXISTS="1"))
@@ -150,7 +176,7 @@ if args[0] == "list-windows":
         self.assertIn(["new-session", "-ds", "feat-ui", "-c", str(self.workspace)], self.calls())
 
     def test_command_requires_workspace_before_separator(self):
-        result = self.wt("--window", "--reattach", "--", "ls")
+        result = self.wt("--window", "--", "ls")
         self.assertEqual(result.returncode, 2)
         self.assertIn("requires a workspace name", result.stderr)
         self.assertEqual(self.calls(), [])

@@ -9,8 +9,8 @@ wt - manage Git worktrees in tmux
 USAGE
   wt --session <workspace> [--from <revision>] [--] [<command> [args...]]
   wt --window  <workspace> [--from <revision>] [--] [<command> [args...]]
-  wt --session --reattach <workspace> [--] [<command> [args...]]
-  wt --window  --reattach <workspace> [--] [<command> [args...]]
+  wt --session --reattach [workspace] [--] [<command> [args...]]
+  wt --window  --reattach [workspace] [--] [<command> [args...]]
   wt --close   <workspace>
   wt --help
 
@@ -29,7 +29,8 @@ COMMANDS
              With --session, attach/switch to its named session, or create
              one if missing. With --window, select its named window in the
              current session, or create one if missing.
-             Cannot be combined with --from.
+             Omit the workspace to pick any checkout in this repository with
+             fzf, including the primary checkout. Cannot be combined with --from.
   --from     Start a new branch at a Git revision (also tries origin/NAME).
              Without --from, reuse the workspace branch if it already exists;
              otherwise start from the local origin default branch, main, master,
@@ -96,11 +97,27 @@ require_workspace() {
         if [[ $field == "worktree $directory" ]]; then registered=true; break; fi
     done < <(git worktree list --porcelain -z)
     [[ $registered == true ]] || die "Git worktree not found: $1"
+    check_checkout "$directory"
+}
+
+check_checkout() {
+    local directory=$1
     [[ -d $directory ]] || die "workspace directory not found: $directory"
     [[ $(git -C "$directory" rev-parse --show-toplevel) == "$directory" &&
        $(git -C "$directory" rev-parse --path-format=absolute --git-common-dir) == \
            "$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)" ]] ||
         die "not a worktree of this repository: $directory"
+}
+
+# Use Git's registry rather than scanning a parent directory: linked worktrees
+# need not live next to the primary checkout.
+pick_worktree() {
+    local field directory
+    while IFS= read -r -d '' field; do
+        [[ $field == 'worktree '* ]] || continue
+        directory=${field#worktree }
+        [[ ! -d $directory ]] || printf '%s\0' "$directory"
+    done < <(git worktree list --porcelain -z) | fzf --read0 --prompt='Worktree> '
 }
 
 resolve_commit() {
@@ -157,26 +174,35 @@ create_workspace() {
         esac
     done
 
-    [[ -n $workspace ]] || usage_error "$mode requires a workspace name"
+    [[ -n $workspace || $reattach == true ]] || usage_error "$mode requires a workspace name"
     if [[ $reattach == true && -n $from ]]; then
         usage_error "--reattach cannot be combined with --from"
     fi
     command -v tmux > /dev/null || die "required command not found: tmux"
     require_repo
 
-    # Preserve the original convenience: branch-like names become safe,
-    # deterministic workspace and tmux names.
-    workspace=$(printf '%s' "$workspace" | tr '/.:' '___')
-    validate_workspace "$workspace"
-
     if [[ $mode == --window && -z ${TMUX:-} ]]; then
         die "--window must be run from inside a tmux session"
     fi
 
-    local selected
-    selected=$(workspace_dir "$workspace")
+    local selected rc
+    if [[ -z $workspace ]]; then
+        command -v fzf >/dev/null || die "required command not found: fzf"
+        selected=$(pick_worktree) || {
+            rc=$?
+            case $rc in 1|130) return 0 ;; *) return "$rc" ;; esac
+        }
+        [[ -n $selected ]] || return 0
+        check_checkout "$selected"
+        workspace=${selected##*/}
+    else
+        workspace=$(printf '%s' "$workspace" | tr '/.:' '___')
+        validate_workspace "$workspace"
+        selected=$(workspace_dir "$workspace")
+        if [[ $reattach == true ]]; then require_workspace "$workspace"; fi
+    fi
+
     if [[ $reattach == true ]]; then
-        require_workspace "$workspace"
         if [[ $mode == --session ]]; then
             open_session "$selected" "$workspace" "${launch_command[@]}"
         else
