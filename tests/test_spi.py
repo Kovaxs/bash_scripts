@@ -40,10 +40,20 @@ class SpiTests(unittest.TestCase):
             "TMUX": f"{self.root / 'tmux.sock'},123,0",
             "TMUX_TMPDIR": str(self.root / "absent"),
             "SPI_PS": str(self.snapshot),
+            "SPI_SOCKET": str(self.root / "tmux.sock"),
+            "SPI_JUMP": str(self.root / "jump"),
         }
         for name, content in {
             "ps": '#!/bin/bash\nwhile IFS= read -r line; do printf "%s\\n" "$line"; done < "$SPI_PS"\n',
-            "tmux": '#!/bin/bash\nif [[ $1 == display-message ]]; then exit 1; fi\nprintf "dev\\t2:π:my window\\t%%7\\t10\\t/dev/ttys001\\t/project directory\\n"\n',
+            "tmux": r'''#!/bin/bash
+case $1 in display-message) printf '%s\n' "$SPI_SOCKET"; exit ;; esac
+case $3 in
+    list-panes) printf 'dev\t2:π:my window\t%%7\t10\t/dev/ttys001\t%s\t$1:@2.%%7\t/project directory\n' "$2" ;;
+    switch-client|attach-session) printf '%s\n' "$@" > "$SPI_JUMP" ;;
+    *) exit 2 ;;
+esac
+''',
+            "fzf": '#!/bin/bash\n[[ -z $SPI_CANCEL ]] || exit 130\ngrep "^${SPI_PICK:-102} "\n',
             "lsof": '#!/bin/bash\nprintf "p101\\nn/project directory\\n"\n',
         }.items():
             path = fake_bin / name
@@ -108,6 +118,7 @@ class SpiTests(unittest.TestCase):
 
     def test_no_tmux_server(self):
         self.sock.close()
+        Path(self.env["SPI_SOCKET"]).unlink()
         self.env.pop("TMUX")
         result = self.run_spi()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -121,6 +132,28 @@ class SpiTests(unittest.TestCase):
         self.assertEqual(len(result.stdout.splitlines()), 4)
         self.assertNotIn("\x1b", result.stdout)
         self.assertIn("Hello world", result.stdout)
+
+    def test_pick_switches_or_attaches_to_exact_pane(self):
+        for command in ["switch-client", "attach-session"]:
+            if command == "attach-session":
+                self.env.pop("TMUX")
+            result = self.run_spi("--pick")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((self.root / "jump").read_text().splitlines(),
+                             ["-S", self.env["SPI_SOCKET"], command, "-t", "$1:@2.%7"])
+
+    def test_cancel_does_not_jump(self):
+        self.env["SPI_CANCEL"] = "1"
+        self.assertEqual(self.run_spi("--pick").returncode, 0)
+        self.assertFalse((self.root / "jump").exists())
+
+    def test_pick_agent_outside_tmux(self):
+        self.register(105)
+        self.env["SPI_PICK"] = "105"
+        result = self.run_spi("--pick")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no known tmux pane", result.stderr)
+        self.assertFalse((self.root / "jump").exists())
 
     def test_help_and_bad_arguments(self):
         self.assertIn("Usage: spi", self.run_spi("--help").stdout)

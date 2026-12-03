@@ -4,13 +4,16 @@ set -euo pipefail
 
 usage() {
     printf '%s\n' \
-        'spi - show running Pi agents' \
+        'spi - find a running Pi agent and jump to its tmux pane' \
         '' \
-        'Usage: spi [--help]' \
+        'Usage: spi [--list | --pick | --help]' \
+        '' \
+        'In a terminal, choose an agent with fzf (Enter to jump, Esc to cancel).' \
+        'Use --list for the plain table (default when piped), or --pick to force fzf.' \
         '' \
         'Lists PID, tmux session/window/pane, state, Pi session name/ID, and directory.' \
         'SESSION ID shows the first eight characters of the Pi session ID.' \
-        'Requires: ps, awk, jq, column. Optional: tmux, lsof.' \
+        'Requires: ps, awk, jq, column. Picking requires fzf; jumping requires tmux.' \
         '' \
         'Run setup.sh to install the companion Pi extension, then /reload in existing' \
         'Pi instances. Without it, processes and tmux locations still appear, but' \
@@ -19,8 +22,13 @@ usage() {
         'Metadata: ${XDG_CACHE_HOME:-$HOME/.cache}/spi (private, local files).'
 }
 
+mode=list
+if [[ -t 0 && -t 1 ]]; then mode=pick; fi
+if [[ $# -gt 1 ]]; then usage >&2; exit 2; fi
 if [[ $# -gt 0 ]]; then
     case $1 in
+        --list) mode=list ;;
+        --pick) mode=pick ;;
         -h|--help) usage; exit 0 ;;
         *) printf 'spi: unexpected argument: %s\n' "$1" >&2; exit 2 ;;
     esac
@@ -69,7 +77,7 @@ if command -v tmux >/dev/null; then
             >> "$work/sockets" 2>/dev/null || true
     done
     sort -u "$work/sockets" -o "$work/sockets"
-    format=$(printf '#{session_name}\t#{window_index}:#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_tty}\t#{pane_current_path}')
+    format=$(printf '#{session_name}\t#{window_index}:#{window_name}\t#{pane_id}\t#{pane_pid}\t#{pane_tty}\t#{socket_path}\t#{session_id}:#{window_id}.#{pane_id}\t#{pane_current_path}')
     while IFS= read -r socket; do
         [[ -S $socket ]] || continue
         tmux -S "$socket" list-panes -a -F "$format" >> "$work/panes" 2>/dev/null || true
@@ -130,7 +138,8 @@ while IFS= read -r pid; do
     ' "$work/ps" "$work/panes")
     tmux_session='-'; window='-'; pane_id='-'; pane_directory='-'
     if [[ -n $pane ]]; then
-        IFS=$'\t' read -r tmux_session window pane_id pane_pid pane_tty pane_directory <<< "$pane"
+        IFS=$'\t' read -r tmux_session window pane_id pane_pid pane_tty socket target pane_directory <<< "$pane"
+        printf '%s\n%s\n' "$socket" "$target" > "$work/target.$pid"
     fi
     if [[ $directory == '-' ]]; then
         if command -v lsof >/dev/null; then
@@ -150,9 +159,33 @@ done < "$work/pids"
 
 if [[ $count -eq 0 ]]; then
     printf 'No running Pi instances found.\n'
-else
-    column -t -s $'\t' < "$work/table"
+    exit 0
 fi
 if [[ $missing -eq 1 ]]; then
     printf '\nspi: run /reload in existing Pi instances to populate session metadata.\n' >&2
+fi
+
+if [[ $mode == list ]]; then
+    column -t -s $'\t' < "$work/table"
+    exit 0
+fi
+command -v fzf >/dev/null || { printf 'spi: install fzf or use spi --list\n' >&2; exit 1; }
+column -t -s $'\t' < "$work/table" > "$work/choices"
+selected=$(fzf --no-multi --header-lines=1 --prompt='Pi agent> ' < "$work/choices") || {
+    status=$?
+    case $status in 1|130) exit 0 ;; *) exit "$status" ;; esac
+}
+read -r pid _ <<< "$selected"
+if [[ ! $pid =~ ^[0-9]+$ || ! -f $work/target.$pid ]]; then
+    printf 'spi: selected agent has no known tmux pane\n' >&2
+    exit 1
+fi
+{ IFS= read -r socket; IFS= read -r target; } < "$work/target.$pid"
+if [[ -z ${TMUX:-} ]]; then
+    tmux -S "$socket" attach-session -t "$target"
+elif [[ ${TMUX%,*,*} -ef $socket ]]; then
+    tmux -S "$socket" switch-client -t "$target"
+else
+    printf 'spi: agent is on another tmux server. From outside tmux, run:\n  tmux -S %q attach-session -t %q\n' "$socket" "$target" >&2
+    exit 1
 fi
