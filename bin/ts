@@ -14,7 +14,6 @@ USAGE
   ts --window  <workspace> [--from <revision>] [--] [<command> [args...]]
   ts --session --reattach <workspace> [--] [<command> [args...]]
   ts --window  --reattach <workspace> [--] [<command> [args...]]
-  ts --merge   <workspace> --into <local-bookmark>
   ts --push    <workspace> [--branch <bookmark>] [--remote <remote>]
   ts --close   <workspace>
   ts --help
@@ -22,8 +21,7 @@ USAGE
 WORKSPACE MODEL
   A workspace is a jj working copy in <repo>.worktrees/<workspace>.
   A workspace is NOT automatically a bookmark/Git branch.
-  --push creates/updates its published bookmark; --merge moves the explicit
-  destination bookmark. Bookmarks can also be managed directly with jj.
+  --push creates/updates its published bookmark. Bookmarks can also be managed directly with jj.
   Workspace names use letters, digits, '_' and '-'. When creating one,
   '/', '.', and ':' in the supplied name become '_'.
 
@@ -49,11 +47,6 @@ COMMANDS
              command is not run again. Normal tmux pane-exit behavior applies
              when the command finishes. Use sh -lc for shell expressions.
 
-  --merge    Rebase WORKSPACE@ onto the required local --into bookmark,
-             then move that bookmark to the rebased workspace change.
-             No feature bookmark is needed. Conflicts leave the destination
-             unchanged. Does not fetch, push, or close the workspace.
-
   --push     Set a local bookmark to WORKSPACE@ and push it as a Git branch.
              Defaults: bookmark = workspace name, remote = origin.
              Use --branch when the published name differs from the workspace.
@@ -67,12 +60,6 @@ COMMANDS
 RECIPES
   New local work in a session:
     ts --session feat-ui
-    # Work in the shell (or start your preferred tool), then:
-    jj describe -m "feat: add UI"
-    # From any directory in the repository:
-    ts --merge feat-ui --into main
-    jj git push --bookmark main
-    ts --close feat-ui
 
   New local work in a window of the current session:
     ts --window feat-ui
@@ -111,7 +98,6 @@ INSPECTION
 
 SAFETY
   Run workspace commands inside a jj repository. Plain ts needs no jj repo.
-  Merge never moves the destination bookmark when rebase has conflicts.
   Close always prompts and never deletes bookmarks or remote branches.
   Do not close a workspace before merging or publishing its unique work.
 EOF
@@ -157,12 +143,6 @@ require_workspace() {
     local directory
     directory=$(workspace_dir "$workspace")
     [[ -d $directory ]] || die "workspace directory not found: $directory"
-}
-
-local_bookmark_exists() {
-    local bookmark=$1
-    jj bookmark list "$bookmark" -T 'if(remote, "", name ++ "\n")' 2> /dev/null | \
-        grep -Fxq -- "$bookmark"
 }
 
 open_session() {
@@ -294,74 +274,6 @@ create_workspace() {
         tmux new-window -n "$workspace" -c "$selected" "${launch_command[@]}" \; \
             set-window-option automatic-rename off
     fi
-}
-
-merge_workspace() {
-    local workspace=''
-    local destination=''
-    shift
-
-    while [[ $# -gt 0 ]]; do
-        case $1 in
-            --into)
-                [[ $# -ge 2 && -n $2 ]] || usage_error "--into requires a local bookmark"
-                destination=$2
-                shift 2
-                ;;
-            -*)
-                usage_error "unknown option for --merge: $1"
-                ;;
-            *)
-                [[ -z $workspace ]] || usage_error "--merge accepts exactly one workspace name"
-                workspace=$1
-                shift
-                ;;
-        esac
-    done
-
-    [[ -n $workspace ]] || usage_error "--merge requires a workspace name"
-    [[ -n $destination ]] || usage_error "--merge requires an explicit destination: --into <local-bookmark>"
-    require_repo
-    require_workspace "$workspace"
-    local_bookmark_exists "$destination" || \
-        die "destination is not an existing local bookmark: $destination"
-
-    local directory
-    directory=$(workspace_dir "$workspace")
-    jj -R "$directory" status > /dev/null || die "could not snapshot workspace: $workspace"
-
-    printf 'Source workspace: %s\n' "$workspace"
-    printf 'Source change:    %s@\n' "$workspace"
-    printf 'Destination:      local bookmark %s\n' "$destination"
-    printf 'Action:           rebase onto %s, then move %s\n\n' "$destination" "$destination"
-    jj log --no-graph -r "(${destination})..(${workspace}@)" \
-        -T 'change_id.shortest() ++ " " ++ description.first_line() ++ "\n"'
-
-    local changes
-    changes=$(jj diff --summary --from "$destination" --to "${workspace}@") || \
-        die "could not compare workspace with $destination"
-    [[ -n $changes ]] || die "workspace has no changes relative to $destination"
-    printf '\nChanges to merge:\n%s\n\n' "$changes"
-
-    if ! jj rebase -b "${workspace}@" -d "$destination"; then
-        die "rebase failed; resolve conflicts and retry (destination was not moved)"
-    fi
-    # Rebasing from another workspace can leave this working copy stale.
-    jj -R "$directory" workspace update-stale > /dev/null 2>&1 || \
-        die "rebased, but could not update the stale working copy: $directory"
-    local conflicts
-    conflicts=$(jj log --no-graph -r "(${destination})..(${workspace}@)" \
-        -T 'if(conflict, change_id.shortest() ++ "\n", "")')
-    if [[ -n $conflicts ]]; then
-        die "rebase produced conflicts; resolve them and retry (destination was not moved)"
-    fi
-    if ! jj bookmark set "$destination" -r "${workspace}@"; then
-        die "could not move $destination; workspace was rebased but not closed"
-    fi
-
-    printf '\nMerged %s into %s.\n' "$workspace" "$destination"
-    printf 'Push bookmark: jj git push --bookmark %s\n' "$destination"
-    printf 'Clean up:  ts --close %s\n' "$workspace"
 }
 
 push_workspace() {
@@ -497,9 +409,6 @@ case ${1:-} in
         ;;
     --session|--window)
         create_workspace "$@"
-        ;;
-    --merge)
-        merge_workspace "$@"
         ;;
     --push)
         push_workspace "$@"
