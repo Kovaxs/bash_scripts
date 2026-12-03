@@ -24,7 +24,9 @@ WORKSPACE MODEL
 COMMANDS
   --session  Open a workspace in a <project>_<worktree> tmux session.
   --window   Create a workspace and open a shell in a named window in the
-             current tmux session. Must be run from inside tmux.
+             current tmux session. The name is ωτ:<worktree>:<dir>, where dir
+             follows the active pane relative to the worktree root (. at root).
+             Outside the worktree, the absolute path is shown.
   --reattach Reopen an existing workspace without creating or rebasing it.
              With --session, attach/switch to its named session, or create
              one if missing. With --window, select its named window in the
@@ -124,6 +126,31 @@ session_name() {
     printf '%s_%s' "${repo_root##*/}" "$1" | tr '.:' '__'
 }
 
+# Labels change on cd. Use @wt_root as the stable identity, not window_name.
+open_workspace_window() {
+    local root=$1 name=$2 reattach=$3 id path pattern
+    shift 3
+    if [[ $reattach == true ]]; then
+        while IFS=' ' read -r id path; do
+            if [[ $path == "$root" ]]; then
+                tmux select-window -t "$id"
+                return $?
+            fi
+        done < <(tmux list-windows -F '#{window_id} #{@wt_root}')
+    fi
+
+    # Store values as data, outside the format; quote ERE metacharacters
+    # before stripping the literal root prefix from pane_current_path.
+    pattern=$(printf '%s\n' "$root" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
+    local label='ωτ:#{@wt_name}:#{?#{==:#{pane_current_path},#{@wt_root}},.,#{s|^#{@wt_pattern}/||:pane_current_path}}'
+    tmux new-window -n "ωτ:$name:." -c "$root" "$@" \; \
+        set-window-option @wt_root "$root" \; \
+        set-window-option @wt_name "$name" \; \
+        set-window-option @wt_pattern "$pattern" \; \
+        set-window-option automatic-rename-format "$label" \; \
+        set-window-option automatic-rename on
+}
+
 resolve_commit() {
     git rev-parse --verify --quiet --end-of-options "$1^{commit}"
 }
@@ -214,15 +241,7 @@ create_workspace() {
             fi
             open_session "$selected" "$session" "${launch_command[@]}"
         else
-            local window_id window_name
-            while IFS=' ' read -r window_id window_name; do
-                if [[ $window_name == "$workspace" ]]; then
-                    tmux select-window -t "$window_id"
-                    return $?
-                fi
-            done < <(tmux list-windows -F '#{window_id} #{window_name}')
-            tmux new-window -n "$workspace" -c "$selected" "${launch_command[@]}" \; \
-                set-window-option automatic-rename off
+            open_workspace_window "$selected" "$workspace" true "${launch_command[@]}"
         fi
         return $?
     fi
@@ -257,8 +276,7 @@ create_workspace() {
     if [[ $mode == --session ]]; then
         open_session "$selected" "$session" "${launch_command[@]}"
     else
-        tmux new-window -n "$workspace" -c "$selected" "${launch_command[@]}" \; \
-            set-window-option automatic-rename off
+        open_workspace_window "$selected" "$workspace" false "${launch_command[@]}"
     fi
 }
 
@@ -289,13 +307,12 @@ close_workspace() {
             targets=("session:$session")
         fi
 
-        local window_target
-        while IFS= read -r window_target; do
-            [[ ${window_target#*:} == "$workspace" ]] || continue
-            # A matching session already owns all of its windows.
-            [[ $window_target == "$session_target":* ]] && continue
-            targets+=("window:$window_target")
-        done < <(tmux list-windows -a -F '#{session_name}:#{window_name}' 2> /dev/null)
+        local id record
+        while IFS=' ' read -r id record; do
+            [[ ${record#*:} == "$directory" ]] || continue
+            [[ ${record%%:*} == "$session_target" ]] && continue
+            targets+=("window:$id")
+        done < <(tmux list-windows -a -F '#{window_id} #{session_name}:#{@wt_root}' 2>/dev/null)
     fi
 
     if [[ ${#targets[@]} -gt 1 ]]; then
@@ -309,8 +326,8 @@ close_workspace() {
         target=${targets[0]}
         if [[ -n ${TMUX:-} ]]; then
             local current
-            current=$(tmux display-message -p '#{session_name}:#{window_name}')
-            if [[ $target == "session:${current%%:*}" || $target == "window:$current" ]]; then
+            current=$(tmux display-message -p '#{session_name}:#{window_id}')
+            if [[ $target == "session:${current%%:*}" || $target == "window:${current#*:}" ]]; then
                 die "run --close from outside the tmux session/window being closed"
             fi
         fi
