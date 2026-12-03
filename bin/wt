@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/tmux-session.bash" || exit 1
+wt_lib="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib"
+source "$wt_lib/tmux-session.bash" || exit 1
 
 usage() {
     cat <<'EOF'
@@ -39,7 +40,8 @@ COMMANDS
              or the primary checkout's HEAD, in that order. Never resets a branch.
 
   --pi       Start nvim on the left and Pi on the right, both at the worktree
-             root. Name Pi <project>_<worktree>. Requires nvim and pi. Cannot be combined with a command.
+             root. Name Pi <project>_<worktree>, adding _1, _2, etc. if taken.
+             Requires nvim, pi and python3. Cannot be combined with a command.
              Reattaching to an existing tmux target leaves its panes untouched.
 
   Optional command:
@@ -132,7 +134,7 @@ session_name() {
 
 check_pi_tools() {
     local tool
-    for tool in nvim pi; do
+    for tool in nvim pi python3; do
         command -v "$tool" >/dev/null || die "--pi requires $tool"
     done
 }
@@ -149,7 +151,7 @@ open_workspace_session() {
     if ! tmux has-session -t "=$session" 2>/dev/null; then
         check_pi_tools
         tmux new-session -ds "$session" -c "$root" nvim \; \
-            split-window -hd -t "=$session:" -c "$root" pi --name "$pi_base" || return $?
+            split-window -hd -t "=$session:" -c "$root" python3 "$pi_launcher" "$pi_base" || return $?
     fi
     enter_session "$session"
 }
@@ -175,7 +177,7 @@ open_workspace_window() {
     if [[ $layout == true ]]; then
         check_pi_tools
         set -- nvim
-        split=(';' split-window -hd -c "$root" pi --name "$pi_base")
+        split=(';' split-window -hd -c "$root" python3 "$pi_launcher" "$pi_base")
     fi
     tmux new-window -n "ωτ:$name:." -c "$root" "$@" \; \
         set-window-option @wt_root "$root" \; \
@@ -274,7 +276,7 @@ create_workspace() {
         if [[ $reattach == true ]]; then require_workspace "$workspace"; fi
     fi
 
-    local pi_base="${repo_root##*/}_$workspace"
+    local pi_launcher="$wt_lib/wt-pi.py" pi_base="${repo_root##*/}_$workspace"
     session=$(session_name "$workspace")
     if [[ $reattach == true ]]; then
         if [[ $mode == --session ]]; then

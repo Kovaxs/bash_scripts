@@ -241,15 +241,38 @@ sys.stdout.buffer.write(pick + b"\\n")
         self.assert_window_created("feat-ui", self.workspace, "nvim")
         call = next(c for c in self.calls() if c[0] == "new-window")
         self.assertEqual(call[call.index("split-window"):][:5],
-                         ["split-window", "-hd", "-c", str(self.workspace), "pi"])
-        self.assertEqual(call[-2:], ["--name", "test repo_feat-ui"])
+                         ["split-window", "-hd", "-c", str(self.workspace), "python3"])
+        self.assert_pi_names(call[-2:])
+
+    def assert_pi_names(self, launcher_and_base):
+        # Execute exactly the command passed to the right pane using fake pi.
+        sessions = self.repo.parent / "sessions"
+        cache = self.repo.parent / "cache"
+        sessions.mkdir()
+        (cache / "spi").mkdir(parents=True)
+        env = {**self.env, "PI_CODING_AGENT_SESSION_DIR": str(sessions), "XDG_CACHE_HOME": str(cache)}
+        def name():
+            args = subprocess.check_output(["python3", *launcher_and_base], cwd=self.workspace,
+                                           env=env, text=True).splitlines()
+            self.assertEqual(args[0], "--name")
+            return args[1]
+        base = "test repo_feat-ui"
+        self.assertEqual(name(), base)
+        saved = sessions / "one.jsonl"
+        saved.write_text(json.dumps({"type": "session_info", "name": base}) + "\n")
+        self.assertEqual(name(), base + "_1")
+        (cache / "spi" / "active.json").write_text(json.dumps({"pid": os.getpid(), "session_name": base + "_1"}))
+        self.assertEqual(name(), base + "_2")
+        with saved.open("a") as out:
+            out.write(json.dumps({"type": "session_info", "name": "renamed"}) + "\n")
+        self.assertEqual(name(), base)
 
     def test_pi_session_creates_layout_before_attaching(self):
         self.assert_ok(self.run_wt("--session", "new", "--pi", TMUX=""))
         directory = str(self.workspace.parent / "new")
         create = next(c for c in self.calls() if c[0] == "new-session")
         self.assertEqual(create[:-2], ["new-session", "-ds", "test repo_new", "-c", directory, "nvim", ";",
-                                       "split-window", "-hd", "-t", "=test repo_new:", "-c", directory, "pi"])
+                                       "split-window", "-hd", "-t", "=test repo_new:", "-c", directory, "python3"])
         self.assertEqual(create[-1], "test repo_new")
         self.assertEqual(self.calls()[-1], ["attach-session", "-t", "test repo_new"])
 
