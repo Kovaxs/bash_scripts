@@ -1,0 +1,316 @@
+#!/usr/bin/env bash
+
+source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/tmux-session.bash" || exit 1
+
+usage() {
+    cat <<'EOF'
+wt - manage Git worktrees in tmux
+
+USAGE
+  wt --session <workspace> [--from <revision>] [--] [<command> [args...]]
+  wt --window  <workspace> [--from <revision>] [--] [<command> [args...]]
+  wt --session --reattach <workspace> [--] [<command> [args...]]
+  wt --window  --reattach <workspace> [--] [<command> [args...]]
+  wt --close   <workspace>
+  wt --help
+
+WORKSPACE MODEL
+  A workspace is a linked Git worktree in <primary-repo>.worktrees/<workspace>,
+  on a local branch of the same name. Run workspace commands from the primary
+  checkout or any linked worktree.
+  Workspace names use letters, digits, '_' and '-'. When creating one,
+  '/', '.', and ':' in the supplied name become '_'.
+
+COMMANDS
+  --session  Open a workspace in a named tmux session.
+  --window   Create a workspace and open a shell in a named window in the
+             current tmux session. Must be run from inside tmux.
+  --reattach Reopen an existing workspace without creating or rebasing it.
+             With --session, attach/switch to its named session, or create
+             one if missing. With --window, select its named window in the
+             current session, or create one if missing.
+             Cannot be combined with --from.
+  --from     Start a new branch at a Git revision (also tries origin/NAME).
+             Without --from, reuse the workspace branch if it already exists;
+             otherwise start from the local origin default branch, main, master,
+             or the primary checkout's HEAD, in that order. Never resets a branch.
+
+  Optional command:
+             New sessions/windows open your default shell unless a command
+             is supplied after the workspace and wt options. Use -- to
+             explicitly separate the command; all subsequent arguments are
+             passed through. Existing tmux targets are only selected: the
+             command is not run again. Normal tmux pane-exit behavior applies
+             when the command finishes. Use sh -lc for shell expressions.
+
+  --close    Show status and tmux target, ask for the exact workspace name,
+             then remove the worktree without --force and close its tmux target.
+             Local and remote branches are kept.
+
+EXAMPLES
+  wt --session feat-ui --from main
+  wt --window --reattach feat-ui -- ls -la
+  wt --close feat-ui
+
+  git worktree list             List workspaces and their checked-out branches
+EOF
+}
+
+die() {
+    printf 'wt: %s\n' "$*" >&2
+    exit 1
+}
+
+usage_error() {
+    printf 'wt: %s\n\n' "$*" >&2
+    usage >&2
+    exit 2
+}
+
+require_repo() {
+    command -v git > /dev/null || die "required command not found: git"
+    local field
+    IFS= read -r -d '' field < <(git worktree list --porcelain -z 2>/dev/null) ||
+        die "this command must be run inside a Git repository"
+    # Git lists the primary worktree first, even when called from a linked one.
+    repo_root=${field#worktree }
+    [[ $(git -C "$repo_root" rev-parse --is-inside-work-tree) == true ]] ||
+        die "wt requires a non-bare primary checkout"
+}
+
+validate_workspace() {
+    local workspace=$1
+    [[ $workspace =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || \
+        die "invalid workspace '$workspace'; use letters, digits, '_' and '-'"
+}
+
+workspace_dir() {
+    printf '%s.worktrees/%s\n' "$repo_root" "$1"
+}
+
+require_workspace() {
+    validate_workspace "$1"
+    local directory field registered=false
+    directory=$(workspace_dir "$1")
+    while IFS= read -r -d '' field; do
+        if [[ $field == "worktree $directory" ]]; then registered=true; break; fi
+    done < <(git worktree list --porcelain -z)
+    [[ $registered == true ]] || die "Git worktree not found: $1"
+    [[ -d $directory ]] || die "workspace directory not found: $directory"
+    [[ $(git -C "$directory" rev-parse --show-toplevel) == "$directory" &&
+       $(git -C "$directory" rev-parse --path-format=absolute --git-common-dir) == \
+           "$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)" ]] ||
+        die "not a worktree of this repository: $directory"
+}
+
+resolve_commit() {
+    git rev-parse --verify --quiet --end-of-options "$1^{commit}"
+}
+
+default_base() {
+    local origin_head candidate
+    origin_head=$(git symbolic-ref --quiet refs/remotes/origin/HEAD)
+    for candidate in "${origin_head#refs/remotes/origin/}" main master; do
+        if git show-ref --verify --quiet "refs/heads/$candidate"; then
+            printf '%s\n' "refs/heads/$candidate"
+            return
+        fi
+    done
+    git -C "$repo_root" rev-parse --verify HEAD
+}
+
+create_workspace() {
+    local mode=$1
+    shift
+    local workspace=''
+    local from=''
+    local reattach=false
+    local -a launch_command=()
+
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --)
+                shift
+                launch_command=("$@")
+                break
+                ;;
+            --reattach)
+                reattach=true
+                shift
+                ;;
+            --from)
+                [[ $# -ge 2 && -n $2 ]] || usage_error "--from requires a Git revision"
+                from=$2
+                shift 2
+                ;;
+            -*)
+                usage_error "unknown option for $mode: $1"
+                ;;
+            *)
+                if [[ -n $workspace ]]; then
+                    launch_command=("$@")
+                    break
+                fi
+                workspace=$1
+                shift
+                ;;
+        esac
+    done
+
+    [[ -n $workspace ]] || usage_error "$mode requires a workspace name"
+    if [[ $reattach == true && -n $from ]]; then
+        usage_error "--reattach cannot be combined with --from"
+    fi
+    command -v tmux > /dev/null || die "required command not found: tmux"
+    require_repo
+
+    # Preserve the original convenience: branch-like names become safe,
+    # deterministic workspace and tmux names.
+    workspace=$(printf '%s' "$workspace" | tr '/.:' '___')
+    validate_workspace "$workspace"
+
+    if [[ $mode == --window && -z ${TMUX:-} ]]; then
+        die "--window must be run from inside a tmux session"
+    fi
+
+    local selected
+    selected=$(workspace_dir "$workspace")
+    if [[ $reattach == true ]]; then
+        require_workspace "$workspace"
+        if [[ $mode == --session ]]; then
+            open_session "$selected" "$workspace" "${launch_command[@]}"
+        else
+            local window_id window_name
+            while IFS=' ' read -r window_id window_name; do
+                if [[ $window_name == "$workspace" ]]; then
+                    tmux select-window -t "$window_id"
+                    return $?
+                fi
+            done < <(tmux list-windows -F '#{window_id} #{window_name}')
+            tmux new-window -n "$workspace" -c "$selected" "${launch_command[@]}" \; \
+                set-window-option automatic-rename off
+        fi
+        return $?
+    fi
+    [[ ! -e $selected ]] || die "workspace path already exists: $selected (use --reattach to reopen it)"
+
+    if [[ $mode == --session ]] && tmux has-session -t="$workspace" 2> /dev/null; then
+        die "tmux session already exists: $workspace"
+    fi
+
+    local base_revision commit
+    if git show-ref --verify --quiet "refs/heads/$workspace"; then
+        if [[ -n $from && $from != "$workspace" ]]; then
+            die "branch $workspace already exists; omit --from to use it"
+        fi
+        git worktree add -- "$selected" "$workspace" || die "could not open branch: $workspace"
+    else
+        if [[ -n $from ]]; then
+            base_revision=$from
+            commit=$(resolve_commit "$base_revision") || {
+                base_revision="refs/remotes/origin/$from"
+                commit=$(resolve_commit "$base_revision") || die "base revision not found: $from"
+            }
+        else
+            base_revision=$(default_base) && commit=$(resolve_commit "$base_revision") ||
+                die "cannot resolve a default base; make an initial commit or specify --from"
+        fi
+        printf 'wt: creating worktree %s from %s\n' "$workspace" "$base_revision"
+        git worktree add -b "$workspace" -- "$selected" "$commit" ||
+            die "failed to create Git worktree: $workspace"
+    fi
+
+    if [[ $mode == --session ]]; then
+        open_session "$selected" "$workspace" "${launch_command[@]}"
+    else
+        tmux new-window -n "$workspace" -c "$selected" "${launch_command[@]}" \; \
+            set-window-option automatic-rename off
+    fi
+}
+
+close_workspace() {
+    local workspace=${2:-}
+    [[ $# -eq 2 && -n $workspace ]] || usage_error "--close requires exactly one workspace name"
+    require_repo
+    require_workspace "$workspace"
+
+    local directory
+    directory=$(workspace_dir "$workspace")
+
+    printf 'Close workspace: %s\n' "$workspace"
+    printf 'Path:            %s\n\n' "$directory"
+    printf 'Workspace status:\n'
+    git -C "$directory" status --short --branch || die "could not read workspace status"
+
+    local -a targets=()
+    local session_target=''
+    local target
+    if command -v tmux > /dev/null; then
+        if tmux has-session -t "=$workspace" 2> /dev/null; then
+            session_target=$workspace
+            targets=("session:$workspace")
+        fi
+
+        local window_target
+        while IFS= read -r window_target; do
+            [[ ${window_target#*:} == "$workspace" ]] || continue
+            # A matching session already owns all of its windows.
+            [[ $window_target == "$session_target":* ]] && continue
+            targets+=("window:$window_target")
+        done < <(tmux list-windows -a -F '#{session_name}:#{window_name}' 2> /dev/null)
+    fi
+
+    if [[ ${#targets[@]} -gt 1 ]]; then
+        printf '\nAmbiguous tmux targets:\n' >&2
+        printf '  %s\n' "${targets[@]}" >&2
+        die "close the extra tmux target manually, then retry"
+    fi
+
+    if [[ ${#targets[@]} -eq 1 ]]; then
+        printf '\ntmux target: %s\n' "${targets[0]}"
+        target=${targets[0]}
+        if [[ -n ${TMUX:-} ]]; then
+            local current
+            current=$(tmux display-message -p '#{session_name}:#{window_name}')
+            if [[ $target == "session:${current%%:*}" || $target == "window:$current" ]]; then
+                die "run --close from outside the tmux session/window being closed"
+            fi
+        fi
+    else
+        printf '\ntmux target: none found\n'
+    fi
+
+    printf '\nThis will remove the Git worktree. Local and remote branches will be kept.\n'
+    printf "Type '%s' to confirm: " "$workspace"
+    local confirmation
+    IFS= read -r confirmation || die "confirmation failed; nothing was closed"
+    [[ $confirmation == "$workspace" ]] || die "confirmation did not match; nothing was closed"
+
+    git -C "$repo_root" worktree remove -- "$directory" || die "worktree not removed; tmux target was left open"
+
+    if [[ $target == session:* ]]; then
+        tmux kill-session -t "=$workspace" || die "could not kill tmux session: $workspace"
+    elif [[ $target == window:* ]]; then
+        tmux kill-window -t "${target#window:}" || die "could not kill tmux window: ${target#window:}"
+    fi
+
+    printf 'Closed workspace %s.\n' "$workspace"
+}
+
+case ${1:-} in
+    --help|-h)
+        usage
+        ;;
+    --session|--window)
+        create_workspace "$@"
+        ;;
+    --close)
+        close_workspace "$@"
+        ;;
+    '')
+        usage_error "expected a worktree command"
+        ;;
+    *)
+        usage_error "unknown command: $1"
+        ;;
+esac
