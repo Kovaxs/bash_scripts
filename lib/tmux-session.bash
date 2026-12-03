@@ -16,9 +16,13 @@ open_session() {
         tmux new-session -ds "$selected_name" -c "$selected" "$@"
     fi
 
+    enter_session "$selected_name"
+}
+
+enter_session() {
     if [[ -n $TMUX ]]; then
-        tmux switch-client -t "$selected_name"
+        tmux switch-client -t "$1"
     else
-        tmux attach-session -t "$selected_name"
+        tmux attach-session -t "$1"
     fi
 }

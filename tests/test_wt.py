@@ -64,6 +64,8 @@ if pick not in paths:
 sys.stdout.buffer.write(pick + b"\\n")
 ''',
             "pgrep": "#!/bin/sh\necho 123\n",
+            "pi": "#!/bin/sh\nprintf '%s\\n' \"$@\"\n",
+            "nvim": "#!/bin/sh\nexit 0\n",
         }.items():
             path = fake_bin / name
             path.write_text(content)
@@ -233,6 +235,34 @@ sys.stdout.buffer.write(pick + b"\\n")
     def test_flag_can_follow_name(self):
         self.assert_ok(self.wt("--session", "feat-ui", "--reattach"))
         self.assertIn(["switch-client", "-t", "test repo_feat-ui"], self.calls())
+
+    def test_pi_window_starts_both_tools_at_root(self):
+        self.assert_ok(self.wt("--window", "--pi", "--reattach"))
+        self.assert_window_created("feat-ui", self.workspace, "nvim")
+        call = next(c for c in self.calls() if c[0] == "new-window")
+        self.assertEqual(call[call.index("split-window"):][:5],
+                         ["split-window", "-hd", "-c", str(self.workspace), "pi"])
+        self.assertEqual(call[-2:], ["--name", "test repo_feat-ui"])
+
+    def test_pi_session_creates_layout_before_attaching(self):
+        self.assert_ok(self.run_wt("--session", "new", "--pi", TMUX=""))
+        directory = str(self.workspace.parent / "new")
+        create = next(c for c in self.calls() if c[0] == "new-session")
+        self.assertEqual(create[:-2], ["new-session", "-ds", "test repo_new", "-c", directory, "nvim", ";",
+                                       "split-window", "-hd", "-t", "=test repo_new:", "-c", directory, "pi"])
+        self.assertEqual(create[-1], "test repo_new")
+        self.assertEqual(self.calls()[-1], ["attach-session", "-t", "test repo_new"])
+
+    def test_pi_reattach_does_not_duplicate_panes(self):
+        self.assert_ok(self.wt("--session", "--reattach", "--pi", TEST_SESSION_EXISTS="1"))
+        self.assert_ok(self.wt("--window", "--reattach", "--pi", TEST_WINDOWS=f"@2 {self.workspace}"))
+        self.assertFalse(any(c[0] in ("new-window", "new-session", "split-window") for c in self.calls()))
+
+    def test_pi_rejects_custom_command(self):
+        result = self.wt("--session", "other", "--pi", "--", "ls")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--pi cannot be combined", result.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_from_is_incompatible(self):
         result = self.wt("--session", "--reattach", "feat-ui", "--from", "HEAD")

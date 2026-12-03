@@ -7,10 +7,10 @@ usage() {
 wt - manage Git worktrees in tmux
 
 USAGE
-  wt --session <workspace> [--from <revision>] [--] [<command> [args...]]
-  wt --window  <workspace> [--from <revision>] [--] [<command> [args...]]
-  wt --session --reattach [workspace] [--] [<command> [args...]]
-  wt --window  --reattach [workspace] [--] [<command> [args...]]
+  wt --session <workspace> [--from <revision>] [--pi] [--] [<command> [args...]]
+  wt --window  <workspace> [--from <revision>] [--pi] [--] [<command> [args...]]
+  wt --session --reattach [workspace] [--pi] [--] [<command> [args...]]
+  wt --window  --reattach [workspace] [--pi] [--] [<command> [args...]]
   wt --close   <workspace>
   wt --help
 
@@ -38,6 +38,10 @@ COMMANDS
              otherwise start from the local origin default branch, main, master,
              or the primary checkout's HEAD, in that order. Never resets a branch.
 
+  --pi       Start nvim on the left and Pi on the right, both at the worktree
+             root. Name Pi <project>_<worktree>. Requires nvim and pi. Cannot be combined with a command.
+             Reattaching to an existing tmux target leaves its panes untouched.
+
   Optional command:
              New sessions/windows open your default shell unless a command
              is supplied after the workspace and wt options. Use -- to
@@ -51,7 +55,7 @@ COMMANDS
              Local and remote branches are kept.
 
 EXAMPLES
-  wt --session feat-ui --from main
+  wt --session feat-ui --from main --pi
   wt --window --reattach feat-ui -- ls -la
   wt --close feat-ui
 
@@ -126,10 +130,34 @@ session_name() {
     printf '%s_%s' "${repo_root##*/}" "$1" | tr '.:' '__'
 }
 
+check_pi_tools() {
+    local tool
+    for tool in nvim pi; do
+        command -v "$tool" >/dev/null || die "--pi requires $tool"
+    done
+}
+
+# A new session must be detached while the split is built, even if this is
+# the first session on a fresh tmux server. Only then attach the client.
+open_workspace_session() {
+    local root=$1 session=$2 layout=$3
+    shift 3
+    if [[ $layout != true ]]; then
+        open_session "$root" "$session" "$@"
+        return $?
+    fi
+    if ! tmux has-session -t "=$session" 2>/dev/null; then
+        check_pi_tools
+        tmux new-session -ds "$session" -c "$root" nvim \; \
+            split-window -hd -t "=$session:" -c "$root" pi --name "$pi_base" || return $?
+    fi
+    enter_session "$session"
+}
+
 # Labels change on cd. Use @wt_root as the stable identity, not window_name.
 open_workspace_window() {
-    local root=$1 name=$2 reattach=$3 id path pattern
-    shift 3
+    local root=$1 name=$2 reattach=$3 layout=$4 id path pattern
+    shift 4
     if [[ $reattach == true ]]; then
         while IFS=' ' read -r id path; do
             if [[ $path == "$root" ]]; then
@@ -143,12 +171,18 @@ open_workspace_window() {
     # before stripping the literal root prefix from pane_current_path.
     pattern=$(printf '%s\n' "$root" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
     local label='ωτ:#{@wt_name}:#{?#{==:#{pane_current_path},#{@wt_root}},.,#{s|^#{@wt_pattern}/||:pane_current_path}}'
+    local -a split=()
+    if [[ $layout == true ]]; then
+        check_pi_tools
+        set -- nvim
+        split=(';' split-window -hd -c "$root" pi --name "$pi_base")
+    fi
     tmux new-window -n "ωτ:$name:." -c "$root" "$@" \; \
         set-window-option @wt_root "$root" \; \
         set-window-option @wt_name "$name" \; \
         set-window-option @wt_pattern "$pattern" \; \
         set-window-option automatic-rename-format "$label" \; \
-        set-window-option automatic-rename on
+        set-window-option automatic-rename on "${split[@]}"
 }
 
 resolve_commit() {
@@ -172,7 +206,7 @@ create_workspace() {
     shift
     local workspace=''
     local from=''
-    local reattach=false
+    local reattach=false pi_layout=false
     local -a launch_command=()
 
     while [[ $# -gt 0 ]]; do
@@ -181,6 +215,10 @@ create_workspace() {
                 shift
                 launch_command=("$@")
                 break
+                ;;
+            --pi)
+                pi_layout=true
+                shift
                 ;;
             --reattach)
                 reattach=true
@@ -209,6 +247,9 @@ create_workspace() {
     if [[ $reattach == true && -n $from ]]; then
         usage_error "--reattach cannot be combined with --from"
     fi
+    if [[ $pi_layout == true && ${#launch_command[@]} -gt 0 ]]; then
+        usage_error "--pi cannot be combined with a launch command"
+    fi
     command -v tmux > /dev/null || die "required command not found: tmux"
     require_repo
 
@@ -233,15 +274,16 @@ create_workspace() {
         if [[ $reattach == true ]]; then require_workspace "$workspace"; fi
     fi
 
+    local pi_base="${repo_root##*/}_$workspace"
     session=$(session_name "$workspace")
     if [[ $reattach == true ]]; then
         if [[ $mode == --session ]]; then
             if tmux has-session -t "=$session" 2>/dev/null; then
                 session_matches "$session" "$selected" || die "session belongs to a different directory: $session"
             fi
-            open_session "$selected" "$session" "${launch_command[@]}"
+            open_workspace_session "$selected" "$session" "$pi_layout" "${launch_command[@]}"
         else
-            open_workspace_window "$selected" "$workspace" true "${launch_command[@]}"
+            open_workspace_window "$selected" "$workspace" true "$pi_layout" "${launch_command[@]}"
         fi
         return $?
     fi
@@ -251,6 +293,7 @@ create_workspace() {
         die "tmux session already exists: $session"
     fi
 
+    if [[ $pi_layout == true ]]; then check_pi_tools; fi
     local base_revision commit
     if git show-ref --verify --quiet "refs/heads/$workspace"; then
         if [[ -n $from && $from != "$workspace" ]]; then
@@ -274,9 +317,9 @@ create_workspace() {
     fi
 
     if [[ $mode == --session ]]; then
-        open_session "$selected" "$session" "${launch_command[@]}"
+        open_workspace_session "$selected" "$session" "$pi_layout" "${launch_command[@]}"
     else
-        open_workspace_window "$selected" "$workspace" false "${launch_command[@]}"
+        open_workspace_window "$selected" "$workspace" false "$pi_layout" "${launch_command[@]}"
     fi
 }
 
