@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 
-# ThePrimegen tmux script, with optional jj workspace modes.
+# ThePrimegen tmux script, with optional Git worktree modes.
 
 usage() {
     cat <<'EOF'
-ts - tmux sessionizer and jj workspaces
+ts - tmux sessionizer and Git worktrees
 
 USAGE
   ts                         Choose a directory with fzf (original behavior)
@@ -18,15 +18,14 @@ USAGE
   ts --help
 
 WORKSPACE MODEL
-  A workspace is a jj working copy in <repo>.worktrees/<workspace>.
-  A workspace is NOT automatically a bookmark/Git branch.
-  Bookmarks can be managed directly with jj.
+  A workspace is a linked Git worktree in <primary-repo>.worktrees/<workspace>,
+  on a local branch of the same name. Run workspace commands from the primary
+  checkout or any linked worktree. Plain ts does not require Git.
   Workspace names use letters, digits, '_' and '-'. When creating one,
   '/', '.', and ':' in the supplied name become '_'.
 
 COMMANDS
-  --session  Create a workspace from trunk() and open a shell in a new tmux
-             session. New windows inherit the active pane's directory.
+  --session  Open a workspace in a named tmux session.
   --window   Create a workspace and open a shell in a named window in the
              current tmux session. Must be run from inside tmux.
   --reattach Reopen an existing workspace without creating or rebasing it.
@@ -34,9 +33,10 @@ COMMANDS
              one if missing. With --window, select its named window in the
              current session, or create one if missing.
              Cannot be combined with --from.
-  --from     Base the new workspace on an existing local bookmark, remote
-             bookmark, or revision instead of trunk(). If NAME has no local
-             bookmark, NAME@origin is tried before failing.
+  --from     Start a new branch at a Git revision (also tries origin/NAME).
+             Without --from, reuse the workspace branch if it already exists;
+             otherwise start from the local origin default branch, main, master,
+             or the primary checkout's HEAD, in that order. Never resets a branch.
 
   Optional command:
              New sessions/windows open your default shell unless a command
@@ -46,43 +46,16 @@ COMMANDS
              command is not run again. Normal tmux pane-exit behavior applies
              when the command finishes. Use sh -lc for shell expressions.
 
-  --close    Interactively close a workspace. Shows its status and tmux
-             target, then requires typing the exact workspace name.
-             Forgets the jj workspace and deletes its directory.
-             Bookmarks and remote branches are never deleted.
+  --close    Show status and tmux target, ask for the exact workspace name,
+             then remove the worktree without --force and close its tmux target.
+             Local and remote branches are kept.
 
-RECIPES
-  New local work in a session:
-    ts --session feat-ui
+EXAMPLES
+  ts --session feat-ui --from main
+  ts --window --reattach feat-ui -- ls -la
+  ts --close feat-ui
 
-  New local work in a window of the current session:
-    ts --window feat-ui
-    # New panes stay in the active workspace directory.
-
-  Open an existing local or origin branch:
-    ts --session feat-ui --from feat-ui
-    ts --window feat-ui --from feat-ui@origin
-
-  Reopen an existing workspace (keep its current change):
-    ts --session --reattach feat-ui
-    ts --window --reattach feat-ui
-
-  Open a workspace with a tool or command instead of a shell:
-    ts --window --reattach feat-ui jjui
-    ts --session --reattach feat-ui -- btop
-    ts --window feat-ui --from main -- ls -la
-    ts --session feat-ui --from main -- pi
-
-INSPECTION
-  jj workspace list           List all workspaces in the current repository
-  jj status                   Show the current workspace change
-  jj diff                     Show its uncommitted/working-copy diff
-  jj log -r 'working_copies()' Show changes belonging to all workspaces
-
-SAFETY
-  Run workspace commands inside a jj repository. Plain ts needs no jj repo.
-  Close always prompts and never deletes bookmarks or remote branches.
-  Do not close a workspace before merging or publishing its unique work.
+  git worktree list             List workspaces and their checked-out branches
 EOF
 }
 
@@ -98,8 +71,14 @@ usage_error() {
 }
 
 require_repo() {
-    command -v jj > /dev/null || die "required command not found: jj"
-    repo_root=$(jj root 2> /dev/null) || die "this command must be run inside a jj repository"
+    command -v git > /dev/null || die "required command not found: git"
+    local field
+    IFS= read -r -d '' field < <(git worktree list --porcelain -z 2>/dev/null) ||
+        die "this command must be run inside a Git repository"
+    # Git lists the primary worktree first, even when called from a linked one.
+    repo_root=${field#worktree }
+    [[ $(git -C "$repo_root" rev-parse --is-inside-work-tree) == true ]] ||
+        die "ts requires a non-bare primary checkout"
 }
 
 validate_workspace() {
@@ -112,20 +91,35 @@ workspace_dir() {
     printf '%s.worktrees/%s\n' "$repo_root" "$1"
 }
 
-revision_exists() {
-    local revision
-    revision=$(jj log --no-graph --limit 1 -r "$1" -T 'commit_id' 2> /dev/null) || return 1
-    [[ -n $revision ]]
+require_workspace() {
+    validate_workspace "$1"
+    local directory field registered=false
+    directory=$(workspace_dir "$1")
+    while IFS= read -r -d '' field; do
+        if [[ $field == "worktree $directory" ]]; then registered=true; break; fi
+    done < <(git worktree list --porcelain -z)
+    [[ $registered == true ]] || die "Git worktree not found: $1"
+    [[ -d $directory ]] || die "workspace directory not found: $directory"
+    [[ $(git -C "$directory" rev-parse --show-toplevel) == "$directory" &&
+       $(git -C "$directory" rev-parse --path-format=absolute --git-common-dir) == \
+           "$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)" ]] ||
+        die "not a worktree of this repository: $directory"
 }
 
-require_workspace() {
-    local workspace=$1
-    validate_workspace "$workspace"
-    [[ $workspace != default ]] || die "the default workspace is not managed by ts"
-    revision_exists "${workspace}@" || die "jj workspace not found: $workspace"
-    local directory
-    directory=$(workspace_dir "$workspace")
-    [[ -d $directory ]] || die "workspace directory not found: $directory"
+resolve_commit() {
+    git rev-parse --verify --quiet --end-of-options "$1^{commit}"
+}
+
+default_base() {
+    local origin_head candidate
+    origin_head=$(git symbolic-ref --quiet refs/remotes/origin/HEAD)
+    for candidate in "${origin_head#refs/remotes/origin/}" main master; do
+        if git show-ref --verify --quiet "refs/heads/$candidate"; then
+            printf '%s\n' "refs/heads/$candidate"
+            return
+        fi
+    done
+    git -C "$repo_root" rev-parse --verify HEAD
 }
 
 open_session() {
@@ -172,7 +166,7 @@ create_workspace() {
                 shift
                 ;;
             --from)
-                [[ $# -ge 2 && -n $2 ]] || usage_error "--from requires a revision or bookmark"
+                [[ $# -ge 2 && -n $2 ]] || usage_error "--from requires a Git revision"
                 from=$2
                 shift 2
                 ;;
@@ -231,24 +225,26 @@ create_workspace() {
         die "tmux session already exists: $workspace"
     fi
 
-    local base_revision='trunk()'
-    if [[ -n $from ]]; then
-        if revision_exists "$from"; then
-            base_revision=$from
-        elif [[ $from != *@* ]] && revision_exists "${from}@origin"; then
-            base_revision="${from}@origin"
-            printf "ts: using remote bookmark %s\n" "$base_revision"
-        else
-            die "base revision not found: $from (try 'jj git fetch' or an explicit NAME@origin)"
+    local base_revision commit
+    if git show-ref --verify --quiet "refs/heads/$workspace"; then
+        if [[ -n $from && $from != "$workspace" ]]; then
+            die "branch $workspace already exists; omit --from to use it"
         fi
-    elif ! revision_exists "$base_revision"; then
-        die "cannot resolve trunk(); use --from to choose a base revision"
-    fi
-
-    printf 'ts: creating workspace %s from %s\n' "$workspace" "$base_revision"
-    mkdir -p "$(dirname "$selected")"
-    if ! jj workspace add --name "$workspace" --revision "$base_revision" "$selected"; then
-        die "failed to create jj workspace: $workspace"
+        git worktree add -- "$selected" "$workspace" || die "could not open branch: $workspace"
+    else
+        if [[ -n $from ]]; then
+            base_revision=$from
+            commit=$(resolve_commit "$base_revision") || {
+                base_revision="refs/remotes/origin/$from"
+                commit=$(resolve_commit "$base_revision") || die "base revision not found: $from"
+            }
+        else
+            base_revision=$(default_base) && commit=$(resolve_commit "$base_revision") ||
+                die "cannot resolve a default base; make an initial commit or specify --from"
+        fi
+        printf 'ts: creating worktree %s from %s\n' "$workspace" "$base_revision"
+        git worktree add -b "$workspace" -- "$selected" "$commit" ||
+            die "failed to create Git worktree: $workspace"
     fi
 
     if [[ $mode == --session ]]; then
@@ -271,14 +267,7 @@ close_workspace() {
     printf 'Close workspace: %s\n' "$workspace"
     printf 'Path:            %s\n\n' "$directory"
     printf 'Workspace status:\n'
-    jj -R "$directory" status || die "could not snapshot workspace: $workspace"
-
-    local referenced
-    referenced=$(jj log --no-graph -r "(${workspace}@) & ::bookmarks()" -T 'commit_id' 2> /dev/null)
-    if [[ -z $referenced ]]; then
-        printf '\nWARNING: %s@ is not contained in any local bookmark.\n' "$workspace"
-        printf 'It may be unmerged or unpublished. Unique work could become hard to find.\n'
-    fi
+    git -C "$directory" status --short --branch || die "could not read workspace status"
 
     local -a targets=()
     local session_target=''
@@ -318,12 +307,13 @@ close_workspace() {
         printf '\ntmux target: none found\n'
     fi
 
-    printf '\nThis will forget the jj workspace and permanently delete its directory.\n'
-    printf 'Bookmarks and remote branches will NOT be deleted.\n'
+    printf '\nThis will remove the Git worktree. Local and remote branches will be kept.\n'
     printf "Type '%s' to confirm: " "$workspace"
     local confirmation
     IFS= read -r confirmation || die "confirmation failed; nothing was closed"
     [[ $confirmation == "$workspace" ]] || die "confirmation did not match; nothing was closed"
+
+    git -C "$repo_root" worktree remove -- "$directory" || die "worktree not removed; tmux target was left open"
 
     if [[ $target == session:* ]]; then
         tmux kill-session -t "=$workspace" || die "could not kill tmux session: $workspace"
@@ -331,8 +321,6 @@ close_workspace() {
         tmux kill-window -t "${target#window:}" || die "could not kill tmux window: ${target#window:}"
     fi
 
-    jj workspace forget "$workspace" || die "could not forget jj workspace: $workspace"
-    rm -rf -- "$directory" || die "workspace was forgotten, but its directory could not be deleted"
     printf 'Closed workspace %s.\n' "$workspace"
 }
 
