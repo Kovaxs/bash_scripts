@@ -1,416 +1,347 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
+"""wt — manage Git worktrees in Rex (local Mac server).
 
-wt_lib="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib"
-source "$wt_lib/tmux-session.bash" || exit 1
+  wt --session NAME [--from REV] [--pi] [-- COMMAND [ARG...]]
+  wt --window  NAME [--from REV] [--pi] [-- COMMAND [ARG...]]
+  wt --session|--window --reattach [NAME] [--pi] [-- COMMAND [ARG...]]
+  wt --close NAME
 
-usage() {
-    cat <<'EOF'
-wt - manage Git worktrees in tmux
+Create a checkout in <primary>.worktrees/NAME, or reopen a registered checkout
+with --reattach (omit NAME for fzf). --window uses the calling Rex session.
+--pi opens nvim and a named Pi side by side. Reuse never reruns a command.
+--close requires the exact name, keeps branches, and never forces Git removal.
+Ctrl-J then t opens the native picker when the rex/wt.lua action is installed.
+"""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess as sp
+import sys
+import tempfile
 
-USAGE
-  wt --session <workspace> [--from <revision>] [--pi] [--] [<command> [args...]]
-  wt --window  <workspace> [--from <revision>] [--pi] [--] [<command> [args...]]
-  wt --session --reattach [workspace] [--pi] [--] [<command> [args...]]
-  wt --window  --reattach [workspace] [--pi] [--] [<command> [args...]]
-  wt --close   <workspace>
-  wt --help
 
-WORKSPACE MODEL
-  A workspace is a linked Git worktree in <primary-repo>.worktrees/<workspace>,
-  on a local branch of the same name. Run workspace commands from the primary
-  checkout or any linked worktree.
-  Workspace names use letters, digits, '_' and '-'. When creating one,
-  '/', '.', and ':' in the supplied name become '_'.
+class Error(Exception):
+    pass
 
-COMMANDS
-  --session  Open a workspace in a <project>_<worktree> tmux session.
-  --window   Create a workspace and open a shell in a named window in the
-             current tmux session. The name is ωτ:<worktree>:<dir>, where dir
-             follows the active pane relative to the worktree root (. at root).
-             Outside the worktree, the absolute path is shown.
-  --reattach Reopen an existing workspace without creating or rebasing it.
-             With --session, attach/switch to its named session, or create
-             one if missing. With --window, select its named window in the
-             current session, or create one if missing.
-             Omit the workspace to pick any checkout in this repository with
-             fzf, including the primary checkout. Cannot be combined with --from.
-  --from     Start a new branch at a Git revision (also tries origin/NAME).
-             Without --from, reuse the workspace branch if it already exists;
-             otherwise start from the local origin default branch, main, master,
-             or the primary checkout's HEAD, in that order. Never resets a branch.
 
-  --pi       Start nvim on the left and Pi on the right, both at the worktree
-             root. Name Pi <project>_<worktree>, adding _1, _2, etc. if taken.
-             Requires nvim, pi and python3. Cannot be combined with a command.
-             Reattaching to an existing tmux target leaves its panes untouched.
+class Usage(Error):
+    pass
 
-  Optional command:
-             New sessions/windows open your default shell unless a command
-             is supplied after the workspace and wt options. Use -- to
-             explicitly separate the command; all subsequent arguments are
-             passed through. Existing tmux targets are only selected: the
-             command is not run again. Normal tmux pane-exit behavior applies
-             when the command finishes. Use sh -lc for shell expressions.
 
-  --close    Show status and tmux target, ask for the exact workspace name,
-             then remove the worktree without --force and close its tmux target.
-             Local and remote branches are kept.
+def run(argv, *, cwd=None, data=None):
+    p = sp.run(argv, cwd=cwd, input=data, stdout=sp.PIPE, stderr=sp.PIPE)
+    if p.returncode:
+        raise Error(os.fsdecode(p.stderr).strip() or f'{argv[0]} exited {p.returncode}')
+    return p.stdout
 
-EXAMPLES
-  wt --session feat-ui --from main --pi
-  wt --window --reattach feat-ui -- ls -la
-  wt --close feat-ui
 
-  git worktree list             List workspaces and their checked-out branches
-EOF
-}
+class Repo:
+    def __init__(self):
+        data = run(['git', 'worktree', 'list', '--porcelain', '-z'])
+        self.paths = [Path(os.fsdecode(s[9:])) for s in data.split(b'\0') if s.startswith(b'worktree ')]
+        if not self.paths or self.git('rev-parse', '--is-inside-work-tree') != 'true':
+            raise Error('not in a repository with a primary checkout')
+        self.root = self.paths[0]
 
-die() {
-    printf 'wt: %s\n' "$*" >&2
-    exit 1
-}
+    def git(self, *args):
+        return os.fsdecode(run(['git', *args], cwd=self.paths[0])).rstrip('\n')
 
-usage_error() {
-    printf 'wt: %s\n\n' "$*" >&2
-    usage >&2
-    exit 2
-}
+    def directory(self, name):
+        if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]*', name):
+            raise Error(f'invalid workspace name: {name!r}')
+        return self.root.with_name(self.root.name + '.worktrees') / name
 
-require_repo() {
-    command -v git > /dev/null || die "required command not found: git"
-    local field
-    IFS= read -r -d '' field < <(git worktree list --porcelain -z 2>/dev/null) ||
-        die "this command must be run inside a Git repository"
-    # Git lists the primary worktree first, even when called from a linked one.
-    repo_root=${field#worktree }
-    [[ $(git -C "$repo_root" rev-parse --is-inside-work-tree) == true ]] ||
-        die "wt requires a non-bare primary checkout"
-}
+    def check(self, path):
+        if path not in self.paths or not path.is_dir():
+            raise Error(f'not a registered, existing worktree: {path}')
+        top = os.fsdecode(run(['git', 'rev-parse', '--show-toplevel'], cwd=path)).rstrip('\n')
+        common = ['rev-parse', '--path-format=absolute', '--git-common-dir']
+        if Path(top) != path or os.fsdecode(run(['git', *common], cwd=path)).rstrip('\n') != self.git(*common):
+            raise Error(f'checkout does not belong to this repository: {path}')
 
-validate_workspace() {
-    local workspace=$1
-    [[ $workspace =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || \
-        die "invalid workspace '$workspace'; use letters, digits, '_' and '-'"
-}
+    def exists(self, ref):
+        return sp.run(['git', 'show-ref', '--verify', '--quiet', ref], cwd=self.root).returncode == 0
 
-workspace_dir() {
-    printf '%s.worktrees/%s\n' "$repo_root" "$1"
-}
-
-require_workspace() {
-    validate_workspace "$1"
-    local directory field registered=false
-    directory=$(workspace_dir "$1")
-    while IFS= read -r -d '' field; do
-        if [[ $field == "worktree $directory" ]]; then registered=true; break; fi
-    done < <(git worktree list --porcelain -z)
-    [[ $registered == true ]] || die "Git worktree not found: $1"
-    check_checkout "$directory"
-}
-
-check_checkout() {
-    local directory=$1
-    [[ -d $directory ]] || die "workspace directory not found: $directory"
-    [[ $(git -C "$directory" rev-parse --show-toplevel) == "$directory" &&
-       $(git -C "$directory" rev-parse --path-format=absolute --git-common-dir) == \
-           "$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)" ]] ||
-        die "not a worktree of this repository: $directory"
-}
-
-# Use Git's registry rather than scanning a parent directory: linked worktrees
-# need not live next to the primary checkout.
-pick_worktree() {
-    local field directory
-    while IFS= read -r -d '' field; do
-        [[ $field == 'worktree '* ]] || continue
-        directory=${field#worktree }
-        [[ ! -d $directory ]] || printf '%s\0' "$directory"
-    done < <(git worktree list --porcelain -z) | fzf --read0 --prompt='Worktree> '
-}
-
-session_name() {
-    printf '%s_%s' "${repo_root##*/}" "$1" | tr '.:' '__'
-}
-
-check_pi_tools() {
-    local tool
-    for tool in nvim pi python3; do
-        command -v "$tool" >/dev/null || die "--pi requires $tool"
-    done
-}
-
-# A new session must be detached while the split is built, even if this is
-# the first session on a fresh tmux server. Only then attach the client.
-open_workspace_session() {
-    local root=$1 session=$2 layout=$3
-    shift 3
-    if [[ $layout != true ]]; then
-        open_session "$root" "$session" "$@"
-        return $?
-    fi
-    if ! tmux has-session -t "=$session" 2>/dev/null; then
-        check_pi_tools
-        tmux new-session -ds "$session" -c "$root" nvim \; \
-            split-window -hd -t "=$session:" -c "$root" python3 "$pi_launcher" "$pi_base" || return $?
-    fi
-    enter_session "$session"
-}
-
-# Labels change on cd. Use @wt_root as the stable identity, not window_name.
-open_workspace_window() {
-    local root=$1 name=$2 reattach=$3 layout=$4 id path pattern
-    shift 4
-    if [[ $reattach == true ]]; then
-        while IFS=' ' read -r id path; do
-            if [[ $path == "$root" ]]; then
-                tmux select-window -t "$id"
-                return $?
-            fi
-        done < <(tmux list-windows -F '#{window_id} #{@wt_root}')
-    fi
-
-    # Store values as data, outside the format; quote ERE metacharacters
-    # before stripping the literal root prefix from pane_current_path.
-    pattern=$(printf '%s\n' "$root" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
-    local label='ωτ:#{@wt_name}:#{?#{==:#{pane_current_path},#{@wt_root}},.,#{s|^#{@wt_pattern}/||:pane_current_path}}'
-    local -a split=()
-    if [[ $layout == true ]]; then
-        check_pi_tools
-        set -- nvim
-        split=(';' split-window -hd -c "$root" python3 "$pi_launcher" "$pi_base")
-    fi
-    tmux new-window -n "ωτ:$name:." -c "$root" "$@" \; \
-        set-window-option @wt_root "$root" \; \
-        set-window-option @wt_name "$name" \; \
-        set-window-option @wt_pattern "$pattern" \; \
-        set-window-option automatic-rename-format "$label" \; \
-        set-window-option automatic-rename on "${split[@]}"
-}
-
-resolve_commit() {
-    git rev-parse --verify --quiet --end-of-options "$1^{commit}"
-}
-
-default_base() {
-    local origin_head candidate
-    origin_head=$(git symbolic-ref --quiet refs/remotes/origin/HEAD)
-    for candidate in "${origin_head#refs/remotes/origin/}" main master; do
-        if git show-ref --verify --quiet "refs/heads/$candidate"; then
-            printf '%s\n' "refs/heads/$candidate"
+    def create(self, path, base):
+        if os.path.lexists(path) or path in self.paths:
+            raise Error(f'workspace already exists: {path} (use --reattach)')
+        name = path.name
+        if self.exists('refs/heads/' + name):
+            if base and base != name:
+                raise Error(f'branch {name} already exists; omit --from to use it')
+            self.git('worktree', 'add', '--', path, name)
             return
-        fi
-    done
-    git -C "$repo_root" rev-parse --verify HEAD
-}
-
-create_workspace() {
-    local mode=$1
-    shift
-    local workspace=''
-    local from=''
-    local reattach=false pi_layout=false
-    local -a launch_command=()
-
-    while [[ $# -gt 0 ]]; do
-        case $1 in
-            --)
-                shift
-                launch_command=("$@")
+        if not base:
+            remote = sp.run(['git', 'symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], cwd=self.root, stdout=sp.PIPE)
+            branch = os.fsdecode(remote.stdout).strip().removeprefix('refs/remotes/origin/')
+            base = next(('refs/heads/' + b for b in (branch, 'main', 'master') if b and self.exists('refs/heads/' + b)), 'HEAD')
+        for ref in (base, 'refs/remotes/origin/' + base):
+            try:
+                commit = self.git('rev-parse', '--verify', '--quiet', '--end-of-options', ref + '^{commit}')
                 break
-                ;;
-            --pi)
-                pi_layout=true
-                shift
-                ;;
-            --reattach)
-                reattach=true
-                shift
-                ;;
-            --from)
-                [[ $# -ge 2 && -n $2 ]] || usage_error "--from requires a Git revision"
-                from=$2
-                shift 2
-                ;;
-            -*)
-                usage_error "unknown option for $mode: $1"
-                ;;
-            *)
-                if [[ -n $workspace ]]; then
-                    launch_command=("$@")
-                    break
-                fi
-                workspace=$1
-                shift
-                ;;
-        esac
-    done
+            except Error:
+                continue
+        else:
+            raise Error(f'base revision not found: {base}')
+        self.git('worktree', 'add', '-b', name, '--', path, commit)
 
-    [[ -n $workspace || $reattach == true ]] || usage_error "$mode requires a workspace name"
-    if [[ $reattach == true && -n $from ]]; then
-        usage_error "--reattach cannot be combined with --from"
-    fi
-    if [[ $pi_layout == true && ${#launch_command[@]} -gt 0 ]]; then
-        usage_error "--pi cannot be combined with a launch command"
-    fi
-    command -v tmux > /dev/null || die "required command not found: tmux"
-    require_repo
 
-    if [[ $mode == --window && -z ${TMUX:-} ]]; then
-        die "--window must be run from inside a tmux session"
-    fi
+def parse(args):
+    mode, *args = args
+    if mode == '--close' and len(args) == 1:
+        return mode, args[0], None, False, False, []
+    if mode not in ('--window', '--session'):
+        raise Usage('expected --window, --session, or --close NAME')
+    name = base = None
+    reuse = pi = False
+    command = []
+    while args:
+        arg = args.pop(0)
+        if arg == '--':
+            command = args
+            break
+        if arg == '--pi':
+            pi = True
+        elif arg == '--reattach':
+            reuse = True
+        elif arg == '--from' and args and args[0]:
+            base = args.pop(0)
+        elif arg.startswith('-'):
+            raise Usage(f'invalid or incomplete option: {arg}')
+        elif name is None:
+            name = arg
+        else:
+            command = [arg, *args]
+            break
+    if (not name and not reuse) or (reuse and base) or (pi and command):
+        raise Usage('expected a name; --reattach excludes --from, --pi excludes COMMAND')
+    return mode, name, base, reuse, pi, command
 
-    local selected session rc
-    if [[ -z $workspace ]]; then
-        command -v fzf >/dev/null || die "required command not found: fzf"
-        selected=$(pick_worktree) || {
-            rc=$?
-            case $rc in 1|130) return 0 ;; *) return "$rc" ;; esac
-        }
-        [[ -n $selected ]] || return 0
-        check_checkout "$selected"
-        workspace=${selected##*/}
-    else
-        workspace=$(printf '%s' "$workspace" | tr '/.:' '___')
-        validate_workspace "$workspace"
-        selected=$(workspace_dir "$workspace")
-        if [[ $reattach == true ]]; then require_workspace "$workspace"; fi
-    fi
 
-    local pi_launcher="$wt_lib/wt-pi.py" pi_base="${repo_root##*/}_$workspace"
-    session=$(session_name "$workspace")
-    if [[ $reattach == true ]]; then
-        if [[ $mode == --session ]]; then
-            if tmux has-session -t "=$session" 2>/dev/null; then
-                session_matches "$session" "$selected" || die "session belongs to a different directory: $session"
-            fi
-            open_workspace_session "$selected" "$session" "$pi_layout" "${launch_command[@]}"
-        else
-            open_workspace_window "$selected" "$workspace" true "$pi_layout" "${launch_command[@]}"
-        fi
-        return $?
-    fi
-    [[ ! -e $selected ]] || die "workspace path already exists: $selected (use --reattach to reopen it)"
+class Rex:
+    def __init__(self):
+        bundled = '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex'
+        self.cli = [shutil.which('rex') or bundled, '--autostart=false']
+        server = os.getenv('REX_SERVER')
+        if server:
+            if not server.startswith('unix://'):
+                raise Error('wt operates on local Git checkouts; expected a local Unix Rex server')
+            self.cli += ['-S', server]
+        self.me = json.loads(run([*self.cli, 'whoami', '--json']))
+        if not self.me['endpoint'].startswith('unix://'):
+            raise Error('wt requires a local Rex server')
+        block = os.getenv('REX_BLOCK')
+        if block and self.me.get('block_id') != block:
+            raise Error('calling Rex block no longer exists on this server')
+        self.here = self.me.get('session_id') if block else None
 
-    if [[ $mode == --session ]] && tmux has-session -t="$session" 2> /dev/null; then
-        die "tmux session already exists: $session"
-    fi
+    def api(self, method, **args):
+        return json.loads(run([*self.cli, 'api', 'call', method, '-'], data=json.dumps(args).encode()))
 
-    if [[ $pi_layout == true ]]; then check_pi_tools; fi
-    local base_revision commit
-    if git show-ref --verify --quiet "refs/heads/$workspace"; then
-        if [[ -n $from && $from != "$workspace" ]]; then
-            die "branch $workspace already exists; omit --from to use it"
-        fi
-        git worktree add -- "$selected" "$workspace" || die "could not open branch: $workspace"
-    else
-        if [[ -n $from ]]; then
-            base_revision=$from
-            commit=$(resolve_commit "$base_revision") || {
-                base_revision="refs/remotes/origin/$from"
-                commit=$(resolve_commit "$base_revision") || die "base revision not found: $from"
-            }
-        else
-            base_revision=$(default_base) && commit=$(resolve_commit "$base_revision") ||
-                die "cannot resolve a default base; make an initial commit or specify --from"
-        fi
-        printf 'wt: creating worktree %s from %s\n' "$workspace" "$base_revision"
-        git worktree add -b "$workspace" -- "$selected" "$commit" ||
-            die "failed to create Git worktree: $workspace"
-    fi
+    def show(self, target):
+        # Focus inside an already visible session without remote-controlling an app.
+        if target['session_id'] == self.here:
+            if 'window_id' in target:
+                self.api('session.focus_window', **target)
+            return
+        cli = self.cli
+        if not os.getenv('REX_CLIENT'):
+            clients = json.loads(run([*cli, 'client', 'ls', '--json']))['clients']
+            mac = [c['client_id'] for c in clients if c.get('info', {}).get('kind') == 'app'
+                   and c['info'].get('platform') == 'macos' and c['principal'].get('transport') == 'unix']
+            if len(mac) != 1:
+                raise Error('target is ready; select it in Rex or set REX_CLIENT to the desired app')
+            cli = [*cli, '-C', mac[0]]
+        run([*cli, 'do', 'session.select', *(f'{k}={v}' for k, v in target.items())])
 
-    if [[ $mode == --session ]]; then
-        open_workspace_session "$selected" "$session" "$pi_layout" "${launch_command[@]}"
-    else
-        open_workspace_window "$selected" "$workspace" false "$pi_layout" "${launch_command[@]}"
-    fi
-}
 
-session_matches() {
-    [[ $(tmux display-message -p -t "=$1:" '#{session_path}') == "$2" ]]
-}
+def workspace_label(repo, path):
+    return f'{repo.root.name}|{path.name}'
 
-close_workspace() {
-    local workspace=${2:-}
-    [[ $# -eq 2 && -n $workspace ]] || usage_error "--close requires exactly one workspace name"
-    require_repo
-    require_workspace "$workspace"
 
-    local directory
-    directory=$(workspace_dir "$workspace")
+def layout(path, command, pi, repo):
+    def terminal(argv):
+        opts = {'cwd': str(path)}
+        if argv:
+            opts['command'] = argv
+        return {'block': {'flavor': 'com.superlogical.terminal.shell', 'options': opts}}
+    if not pi:
+        return terminal(command)
+    for exe in ('nvim', 'pi'):
+        if not shutil.which(exe):
+            raise Error(f'--pi requires {exe} on PATH')
+    launcher = Path(__file__).resolve().parents[1] / 'lib/wt-pi.py'
+    return {'split': {'direction': 'horizontal', 'ratio': 0.5, 'before': terminal([shutil.which('nvim')]),
+                      'after': terminal([sys.executable, str(launcher), workspace_label(repo, path), shutil.which('pi')])}}
 
-    printf 'Close workspace: %s\n' "$workspace"
-    printf 'Path:            %s\n\n' "$directory"
-    printf 'Workspace status:\n'
-    git -C "$directory" status --short --branch || die "could not read workspace status"
 
-    local -a targets=()
-    local session session_target='' target=''
-    session=$(session_name "$workspace")
-    if command -v tmux > /dev/null; then
-        if tmux has-session -t "=$session" 2>/dev/null && session_matches "$session" "$directory"; then
-            session_target=$session
-            targets=("session:$session")
-        fi
+class Targets:
+    """One locked file per local server and canonical checkout. Never adopt labels."""
+    def __init__(self, rex, path):
+        self.rex = rex
+        directory = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'wt-rex'
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key = hashlib.sha256(os.fsencode(rex.me['endpoint'] + '\0' + str(path))).hexdigest()
+        self.file = directory / (key + '.json')
+        self.lock = (directory / (key + '.lock')).open('a')
 
-        local id record
-        while IFS=' ' read -r id record; do
-            [[ ${record#*:} == "$directory" ]] || continue
-            [[ ${record%%:*} == "$session_target" ]] && continue
-            targets+=("window:$id")
-        done < <(tmux list-windows -a -F '#{window_id} #{session_name}:#{@wt_root}' 2>/dev/null)
-    fi
+    def __enter__(self):
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        self.records = json.loads(self.file.read_bytes()) if self.file.exists() else []
+        return self
 
-    if [[ ${#targets[@]} -gt 1 ]]; then
-        printf '\nAmbiguous tmux targets:\n' >&2
-        printf '  %s\n' "${targets[@]}" >&2
-        die "close the extra tmux target manually, then retry"
-    fi
+    def __exit__(self, *exc):
+        self.lock.close()
 
-    if [[ ${#targets[@]} -eq 1 ]]; then
-        printf '\ntmux target: %s\n' "${targets[0]}"
-        target=${targets[0]}
-        if [[ -n ${TMUX:-} ]]; then
-            local current
-            current=$(tmux display-message -p '#{session_name}:#{window_id}')
-            if [[ $target == "session:${current%%:*}" || $target == "window:${current#*:}" ]]; then
-                die "run --close from outside the tmux session/window being closed"
-            fi
-        fi
-    else
-        printf '\ntmux target: none found\n'
-    fi
+    def save(self):
+        with tempfile.NamedTemporaryFile(dir=self.file.parent, delete=False, mode='w') as f:
+            json.dump(self.records, f)
+        os.replace(f.name, self.file)
 
-    printf '\nThis will remove the Git worktree. Local and remote branches will be kept.\n'
-    printf "Type '%s' to confirm: " "$workspace"
-    local confirmation
-    IFS= read -r confirmation || die "confirmation failed; nothing was closed"
-    [[ $confirmation == "$workspace" ]] || die "confirmation did not match; nothing was closed"
+    def live(self):
+        # A window can be transferred to another session. Resolve its current
+        # location rather than treating its original session as its identity.
+        if not self.records:
+            return []
+        sessions, windows = {}, {}
+        for s in self.rex.api('session.list')['sessions']:
+            sid = s['session_id']
+            view = self.rex.api('session.view', session_id=sid)
+            sessions[sid] = view.get('windows') or []
+            for w in sessions[sid]:
+                windows[w['window_id']] = (sid, w)
+        live = []
+        for r in self.records:
+            sid, wid = r['session'], r['window']
+            if r['kind'] == '--session' and sid in sessions and (wid not in windows or windows[wid][0] == sid):
+                live.append((r, {'session_id': sid}, sessions[sid]))
+            elif wid in windows:
+                sid, w = windows[wid]
+                live.append((r, {'session_id': sid, 'window_id': wid}, [w]))
+        return live
 
-    git -C "$repo_root" worktree remove -- "$directory" || die "worktree not removed; tmux target was left open"
+    def new(self, mode, path, repo, panes):
+        args = {'window_label': 'ωτ:' + path.name, 'layout': panes}
+        if mode == '--window':
+            sid = self.rex.here
+            w = self.rex.api('session.new_window', session_id=sid, focus=False, **args)
+        else:
+            label = re.sub(r'[.:]', '_', workspace_label(repo, path))
+            s = self.rex.api('session.create', label=label, initial_windows=[args])
+            sid, w = s['session_id'], s['initial_windows'][0]
+        self.records.append({'kind': mode, 'session': sid, 'window': w['window_id'], 'blocks': w['block_ids']})
+        self.save()
+        return {'session_id': sid, **({'window_id': w['window_id']} if mode == '--window' else {})}
 
-    if [[ $target == session:* ]]; then
-        tmux kill-session -t "=$session" || die "could not kill tmux session: $session"
-    elif [[ $target == window:* ]]; then
-        tmux kill-window -t "${target#window:}" || die "could not kill tmux window: ${target#window:}"
-    fi
 
-    printf 'Closed workspace %s.\n' "$workspace"
-}
+def one(matches):
+    if len(matches) > 1:
+        raise Error('ambiguous Rex targets; close the extra target manually and retry')
+    return matches[0] if matches else None
 
-case ${1:-} in
-    --help|-h)
-        usage
-        ;;
-    --session|--window)
-        create_workspace "$@"
-        ;;
-    --close)
-        close_workspace "$@"
-        ;;
-    '')
-        usage_error "expected a worktree command"
-        ;;
-    *)
-        usage_error "unknown command: $1"
-        ;;
-esac
+
+def close(repo, rex, targets, path):
+    def checked_target():
+        match = one(targets.live())
+        if not match:
+            return None
+        record, target, windows = match
+        blocks = {b['block_id'] for w in windows for layer in w['layers'] for b in layer['blocks']}
+        if 'window_id' not in target:
+            # Destroying a session also kills detached blocks absent from its window layouts.
+            blocks.update(b['block_id'] for b in rex.api('session.list_blocks', **target).get('blocks', []))
+        if {w['window_id'] for w in windows} != {record['window']} or not blocks.issubset(record['blocks']):
+            raise Error('target layout contains unrelated work; close the Rex target manually first')
+        if target['session_id'] == rex.here and ('window_id' not in target or target['window_id'] == rex.me.get('window_id')):
+            raise Error('run --close from outside the Rex target being closed')
+        return target
+    target = checked_target()
+    print(f'Close workspace: {path}\n{repo.git("-C", path, "status", "--short", "--branch")}\nRex target: {target or "none"}')
+    if input(f'Branches will be kept. Type {path.name!r} to confirm: ') != path.name:
+        raise Error('confirmation did not match; nothing removed')
+    if checked_target() != target:
+        raise Error('Rex target changed; nothing removed')
+    repo.git('worktree', 'remove', '--', path)  # No --force; only close after successful Git removal.
+    if target:
+        if checked_target() != target:
+            raise Error('worktree removed but Rex target changed; left open')
+        rex.api('session.close_window' if 'window_id' in target else 'session.destroy', **target)
+    targets.records.clear()
+    targets.save()
+    print(f'Closed workspace {path.name}.')
+
+
+def main(args):
+    if args in (['--help'], ['-h']):
+        print(__doc__)
+        return
+    if not args:
+        raise Usage('see wt --help')
+    # The native action passes the exact path selected from Git (including
+    # external checkouts), and dispatches UI focus itself on the invoking app.
+    picker = args[0] == '--picker-open'
+    existing = None
+    if picker:
+        if len(args) < 3 or args[2] not in ('--session', '--window'):
+            raise Usage('invalid picker request')
+        existing = Path(args[1]) if args[1] else None
+        args = args[2:]
+    if args == ['--picker-list']:
+        print(json.dumps([str(p) for p in Repo().paths if p.is_dir()]))
+        return
+    mode, name, base, reuse, pi, command = parse(args)
+    repo = Repo()
+    if existing is not None:
+        if not reuse:
+            raise Usage('a picked checkout requires --reattach')
+        path = existing
+    elif name:
+        path = repo.directory(name if mode == '--close' else re.sub(r'[/.:]', '_', name))
+    else:
+        choices = b''.join(os.fsencode(p) + b'\0' for p in repo.paths if p.is_dir())
+        p = sp.run(['fzf', '--read0', '--print0', '--prompt=Worktree> '], input=choices, stdout=sp.PIPE)
+        if p.returncode in (1, 130):
+            return
+        if p.returncode:
+            raise Error('worktree picker failed')
+        path = Path(os.fsdecode(p.stdout.rstrip(b'\0')))
+    if reuse or mode == '--close':
+        repo.check(path)
+    rex = Rex()
+    if mode == '--window' and not rex.here:
+        raise Error('--window requires a valid calling Rex block')
+    with Targets(rex, path) as targets:
+        if mode == '--close':
+            close(repo, rex, targets, path)
+            return
+        live = targets.live()
+        if not reuse and live:
+            raise Error('workspace already has a Rex target; use --reattach')
+        matches = [item for item in live if
+                   ('window_id' not in item[1] if mode == '--session' else
+                    'window_id' in item[1] and item[1]['session_id'] == rex.here)]
+        match = one(matches)
+        if match:
+            target = match[1]
+        else:
+            panes = layout(path, command, pi, repo)
+            if not reuse:
+                repo.create(path, base)
+            targets.records = [item[0] for item in live]
+            target = targets.new(mode, path, repo, panes)
+    if picker:
+        print(json.dumps(target))
+    else:
+        rex.show(target)
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1:])
+    except (Error, OSError, EOFError, ValueError) as e:
+        print(f'wt: {e}', file=sys.stderr)
+        sys.exit(2 if isinstance(e, Usage) else 1)

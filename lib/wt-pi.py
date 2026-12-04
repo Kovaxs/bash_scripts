@@ -61,7 +61,7 @@ def used_names(cache):
     return names
 
 
-def launch(base):
+def launch(base, executable):
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     locks = cache / "wt" / "pi-names"
     locks.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -79,8 +79,8 @@ def launch(base):
             except BlockingIOError:
                 continue
             os.set_inheritable(lock.fileno(), True)
-            os.execlp("pi", "pi", "--name", name)
+            os.execl(executable, "pi", "--name", name)
 
 
 if __name__ == "__main__":
-    launch(sys.argv[1])
+    launch(sys.argv[1], sys.argv[2])

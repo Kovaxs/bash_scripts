@@ -29,3 +29,41 @@ associations without closing sessions or changing project files.
 
 `python3 -m unittest discover -s tests -p test_rxs.py` exercises the action on
 a disposable Rex server, substituting only the picker response and UI dispatch.
+
+## wt — Git worktrees in Rex
+
+**Ctrl-J, then t** opens **wt: Worktrees…** for the focused terminal's Git
+repository. Select a registered checkout (including the primary or an
+externally located worktree), or choose **New worktree…** and enter its name.
+Then choose **Tab** in the current session or a dedicated **Session**, each
+with shell or nvim + Pi. An existing target of the chosen kind is reused
+without changing its layout. Esc cancels; deletion is CLI-only.
+
+On the Rex checkout, link `bin/wt` as `~/.local/bin/wt` (keep the repository
+layout so it can find `lib/wt-pi.py`). Copy `rex/wt.lua` alongside `rxs.lua`,
+add `require("wt")` to `init.lua`, then check and reload the config. The
+shortcut calls that same executable, so keep its checkout on the Rex branch.
+It requires Python 3.9+, Git and a running local Rex server; no tmux or Pi
+extension. Only the optional CLI picker requires fzf.
+
+    wt --window feat-ui --from main --pi
+    wt --session --reattach feat-ui
+    wt --window --reattach              # fzf: every existing checkout
+    wt --session build -- make test     # command argv, not shell text
+    wt --close feat-ui
+
+`--window` is scoped to the invoking Rex session; `--session` manages a
+dedicated session. From the CLI, switching apps/sessions uses `session.select`
+and may need Remote Control enabled on the Mac client. Set `REX_CLIENT` to
+choose a client explicitly. The shortcut instead queues selection on the
+invoking app. New dedicated sessions and Pi display names use `project|worktree`
+(Pi adds `_1`, `_2`, etc. on collision). Existing names are not changed.
+New tabs use a stable `ωτ:NAME` label, not a cwd-based title.
+
+Associations in `${XDG_STATE_HOME:-~/.local/state}/wt-rex/` use the local
+server endpoint, checkout path and Rex IDs, never a label or pane cwd.
+Reattach doesn't rerun commands. Close displays Git status and target,
+requires the exact name, leaves dirty worktrees open, and refuses ambiguous
+targets, the invoking target, and targets with additional panes or tabs.
+Branches are retained. If a target is ambiguous, close an extra tab/session
+manually before retrying. Closing a tab in Rex never deletes a Git worktree.
