@@ -23,12 +23,15 @@ class WorkspaceLaunchTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name).resolve()
         self.repo = root / "test repo"
-        self.workspace = root / "test repo.worktrees" / "feat-ui"
+        home = root / "home"
+        home.mkdir()
+        self.workspace = home / "workingtrees" / self.repo.name / "feat-ui"
         self.log = root / "tmux.jsonl"
         fake_bin = root / "bin"
         fake_bin.mkdir()
         self.env = {
             **os.environ,
+            "HOME": str(home),
             "PATH": f"{fake_bin}:{os.environ['PATH']}",
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -335,6 +338,21 @@ sys.stdout.buffer.write(pick + b"\\n")
         self.assert_ok(self.run_wt("--window", "local-work", cwd=self.workspace))
         self.assertEqual(self.git("rev-parse", "local-work").stdout, self.git("rev-parse", "main").stdout)
         self.assertTrue((self.workspace.parent / "local-work").is_dir())
+
+    def test_legacy_workspace_can_still_reattach_and_close_by_name(self):
+        legacy = self.repo.with_name(f"{self.repo.name}.worktrees") / "legacy"
+        self.git("worktree", "add", "-b", "legacy", str(legacy))
+
+        result = self.run_wt("--window", "legacy")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("use --reattach to reopen it", result.stderr)
+        self.assert_ok(self.run_wt("--window", "--reattach", "legacy"))
+        self.assert_window_created("legacy", legacy)
+        self.assert_ok(self.run_wt("--close", "legacy", stdin="legacy\n"))
+        self.assertFalse(legacy.exists())
+
+        self.assert_ok(self.run_wt("--window", "legacy"))
+        self.assertTrue((self.workspace.parent / "legacy").is_dir())
 
     def test_close_confirmation_dirty_refusal_and_branch_reuse(self):
         def close(answer):

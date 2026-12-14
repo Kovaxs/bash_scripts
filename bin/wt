@@ -16,9 +16,10 @@ USAGE
   wt --help
 
 WORKSPACE MODEL
-  A workspace is a linked Git worktree in <primary-repo>.worktrees/<workspace>,
-  on a local branch of the same name. Run workspace commands from the primary
-  checkout or any linked worktree.
+  New workspaces are linked Git worktrees in ~/workingtrees/<project>/<workspace>,
+  where <project> is the primary checkout's directory name. Existing workspaces
+  in the old <primary-repo>.worktrees directory still open and close by name.
+  Run workspace commands from the primary checkout or any linked worktree.
   Workspace names use letters, digits, '_' and '-'. When creating one,
   '/', '.', and ':' in the supplied name become '_'.
 
@@ -94,18 +95,28 @@ validate_workspace() {
 }
 
 workspace_dir() {
-    printf '%s.worktrees/%s\n' "$repo_root" "$1"
+    local parent
+    parent=$(realpath -m -- "$HOME/workingtrees/${repo_root##*/}") || return 1
+    printf '%s/%s\n' "$parent" "$1"
+}
+
+find_workspace() {
+    local directory=$1 legacy="$repo_root.worktrees/$2" field old=''
+    while IFS= read -r -d '' field; do
+        if [[ $field == "worktree $directory" ]]; then
+            printf '%s\n' "$directory"
+            return 0
+        fi
+        if [[ $field == "worktree $legacy" ]]; then old=$legacy; fi
+    done < <(git worktree list --porcelain -z)
+    [[ -n $old ]] && printf '%s\n' "$old"
 }
 
 require_workspace() {
-    validate_workspace "$1"
-    local directory field registered=false
-    directory=$(workspace_dir "$1")
-    while IFS= read -r -d '' field; do
-        if [[ $field == "worktree $directory" ]]; then registered=true; break; fi
-    done < <(git worktree list --porcelain -z)
-    [[ $registered == true ]] || die "Git worktree not found: $1"
+    local directory
+    directory=$(find_workspace "$1" "$2") || die "Git worktree not found: $2"
     check_checkout "$directory"
+    printf '%s\n' "$directory"
 }
 
 check_checkout() {
@@ -272,8 +283,10 @@ create_workspace() {
     else
         workspace=$(printf '%s' "$workspace" | tr '/.:' '___')
         validate_workspace "$workspace"
-        selected=$(workspace_dir "$workspace")
-        if [[ $reattach == true ]]; then require_workspace "$workspace"; fi
+        selected=$(workspace_dir "$workspace") || return 1
+        if [[ $reattach == true ]]; then
+            selected=$(require_workspace "$selected" "$workspace") || return 1
+        fi
     fi
 
     local pi_launcher="$wt_lib/wt-pi.py" pi_base="${repo_root##*/}_$workspace"
@@ -289,7 +302,11 @@ create_workspace() {
         fi
         return $?
     fi
-    [[ ! -e $selected ]] || die "workspace path already exists: $selected (use --reattach to reopen it)"
+    local existing
+    if existing=$(find_workspace "$selected" "$workspace"); then
+        die "workspace path already exists: $existing (use --reattach to reopen it)"
+    fi
+    [[ ! -e $selected && ! -L $selected ]] || die "workspace path already exists: $selected"
 
     if [[ $mode == --session ]] && tmux has-session -t="$session" 2> /dev/null; then
         die "tmux session already exists: $session"
@@ -333,10 +350,11 @@ close_workspace() {
     local workspace=${2:-}
     [[ $# -eq 2 && -n $workspace ]] || usage_error "--close requires exactly one workspace name"
     require_repo
-    require_workspace "$workspace"
+    validate_workspace "$workspace"
 
     local directory
-    directory=$(workspace_dir "$workspace")
+    directory=$(workspace_dir "$workspace") || return 1
+    directory=$(require_workspace "$directory" "$workspace") || return 1
 
     printf 'Close workspace: %s\n' "$workspace"
     printf 'Path:            %s\n\n' "$directory"
