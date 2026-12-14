@@ -7,6 +7,8 @@ usage() {
     cat <<'EOF'
 wt - manage Git worktrees in tmux
 
+For Rex, use wt-rex.
+
 USAGE
   wt --session <workspace> [--from <revision>] [--pi] [--] [<command> [args...]]
   wt --window  <workspace> [--from <revision>] [--pi] [--] [<command> [args...]]

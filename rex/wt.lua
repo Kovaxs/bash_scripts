@@ -1,4 +1,4 @@
--- Worktrees for the focused terminal. All Git and Rex target decisions live in wt.
+-- Worktrees for the focused terminal. Git and Rex target decisions live in wt-rex.
 local function answer(value, why, detail)
   if value == nil and why ~= "cancelled" then error("wt: " .. (detail or why or "prompt failed"), 0) end
   return value
@@ -22,7 +22,7 @@ rex.action{
     local env = {REX_SERVER = endpoint, REX_BLOCK = ctx.block_id,
       PATH = (os.getenv("PATH") or "/usr/bin:/bin") .. ":" .. home .. "/.local/bin:/opt/homebrew/bin:/usr/local/bin"}
     local function wt(...)
-      local result, failure = rex.exec({home .. "/.local/bin/wt", ...}, {cwd = cwd, env = env})
+      local result, failure = rex.exec({home .. "/.local/bin/wt-rex", ...}, {cwd = cwd, env = env})
       if not result then error(failure, 0) end
       if not result.ok then error(result.stderr, 0) end
       return rex.json.decode(result.stdout)
