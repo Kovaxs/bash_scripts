@@ -7,15 +7,23 @@ in the project. Later uses return to the same session, even after a rename or
 `cd`. If you closed it, `rxs` creates a fresh session. It does not adopt
 unrelated sessions just because their labels match.
 
-## Install on this Mac
+## Install
 
-1. Copy `rex/rxs.lua` next to your Rex `init.lua` (normally `~/.config/rex/`).
-2. Add `require("rxs")` once to `init.lua`, preserving existing bindings.
-3. Run `rex config check` and then `rex config reload` in a Rex terminal.
+Run `./setup.sh` (safe to execute or source from bash/zsh):
 
-Copying rather than symlinking lets the shortcut keep working if this checkout
-switches back to its tmux branch. No changes to the old tools or `setup.sh`
-are needed. Remove the `require` line and reload to uninstall.
+- When Rex is installed (macOS or Linux), `./setup.sh` symlinks `bin/*` into
+  `~/.local/bin`, copies `rex/rxs.lua` and `rex/wt.lua` next to your Rex
+  `init.lua` (`REX_CONFIG` or `${XDG_CONFIG_HOME:-~/.config}/rex/init.lua`),
+  and adds missing `require("rxs")` / `require("wt")` lines while preserving
+  existing bindings. Then run `rex config check` and `rex config reload`.
+- On Linux or other machines without Rex, `./setup.sh` skips Rex setup cleanly
+  and `wt` automatically falls back to tmux.
+- Pass `./setup.sh --tmux` to pin `~/.local/bin/wt` directly to the tmux
+  backend and skip Rex setup even when Rex is present, or `./setup.sh --rex`
+  to require Rex.
+
+Copying rather than symlinking the Lua modules keeps shortcuts working if this
+checkout switches branches. Remove the `require` lines and reload to uninstall.
 
 `rxs` is a Rex action, not a standalone executable. From a shell with a suitable
 Rex client available, `rex do rxs directory="$PWD"` skips the picker. Client
@@ -39,12 +47,15 @@ Then choose **Tab** in the current session or a dedicated **Session**, each
 with shell or nvim + Pi. An existing target of the chosen kind is reused
 without changing its layout. Esc cancels; deletion is CLI-only.
 
-On the Rex checkout, link `bin/wt` as `~/.local/bin/wt` (keep the repository
-layout so it can find `lib/wt-pi.py`). Copy `rex/wt.lua` alongside `rxs.lua`,
-add `require("wt")` to `init.lua`, then check and reload the config. The
-shortcut calls that same executable, so keep its checkout on the Rex branch.
-It requires Python 3.9+, Git and a running local Rex server; no tmux or Pi
-extension. Only the optional CLI picker requires fzf.
+`./setup.sh` links `bin/wt` as `~/.local/bin/wt` (keeping the repository layout
+so it can find `lib/wt-rex`, `lib/wt-tmux`, and `lib/wt-pi.py`). At runtime,
+`wt` uses Rex inside Rex sessions or whenever a local Unix Rex server is
+running, and automatically falls back to tmux inside tmux sessions or when Rex
+is unavailable (for example, Linux sessions without Rex). Set `WT_BACKEND=rex`
+or `WT_BACKEND=tmux` to force a backend explicitly. The Rex backend requires
+Python 3.9+, Git, and a running local Rex server; the tmux fallback requires
+Git and tmux (plus Python 3 for `--pi`). Only the optional CLI picker requires
+fzf.
 
     wt --window feat-ui --from main --pi
     wt --session --reattach feat-ui
