@@ -9,11 +9,13 @@ import tempfile
 import time
 import unittest
 
-MODULE = Path(__file__).resolve().parents[1] / 'rex/rxs.lua'
+ROOT = Path(__file__).resolve().parents[1]
+MODULE = ROOT / 'rex/rxs.lua'
+TS = ROOT / 'bin/ts'
 REX = shutil.which('rex') or '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex'
 
 
-@unittest.skipUnless(sys.platform == 'darwin' and Path(REX).is_file(), 'requires Rex for Mac')
+@unittest.skipUnless(Path(REX).is_file(), 'requires Rex')
 class RxsTest(unittest.TestCase):
     def test_project_lifecycle(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
@@ -23,6 +25,9 @@ class RxsTest(unittest.TestCase):
             project.mkdir(parents=True)
             (projects / 'zzz').mkdir()
             (projects / 'not a directory').touch()
+            localbin = home / '.local/bin'
+            localbin.mkdir(parents=True)
+            (localbin / 'ts').symlink_to(TS)
             shutil.copyfile(MODULE, home / 'rxs.lua')
             config = home / 'init.lua'
             # Substitute only the GUI: the picker, client dispatch, filesystem,
@@ -37,8 +42,9 @@ rex.client.queue = function(name, args) assert(name == "session.select" and args
 require("rxs")
 ''')
             sock = 'unix://' + str(home / 'server.sock')
-            env = {k: v for k, v in os.environ.items() if not k.startswith('REX_')}
-            env.update(HOME=str(home), XDG_STATE_HOME=str(home / 'state'), SHELL='/bin/sh')
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('REX_', 'TMUX', 'TS_'))}
+            env.update(HOME=str(home), XDG_STATE_HOME=str(home / 'state'), SHELL='/bin/sh',
+                       PATH=f'{localbin}:' + os.environ['PATH'])
             def run(*args, check=True):
                 return subprocess.run([REX, '-S', sock, '--autostart=false', *args], env=env,
                                       capture_output=True, text=True, timeout=10, check=check)
