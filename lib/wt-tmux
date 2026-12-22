@@ -41,8 +41,7 @@ COMMANDS
              fzf, including the primary checkout. Cannot be combined with --from.
   --from     Start a new branch at a Git revision (also tries origin/NAME).
              Without --from, reuse the workspace branch if it already exists;
-             otherwise start from the local origin default branch, main, master,
-             or the primary checkout's HEAD, in that order. Never resets a branch.
+             otherwise start from the current checkout's HEAD. Never resets a branch.
 
   --pi       Start nvim on the left and Pi on the right, both at the worktree
              root. Name Pi <project>_<worktree>, adding _1, _2, etc. if taken.
@@ -196,18 +195,6 @@ resolve_commit() {
     git rev-parse --verify --quiet --end-of-options "$1^{commit}"
 }
 
-default_base() {
-    local origin_head candidate
-    origin_head=$(git symbolic-ref --quiet refs/remotes/origin/HEAD)
-    for candidate in "${origin_head#refs/remotes/origin/}" main master; do
-        if git show-ref --verify --quiet "refs/heads/$candidate"; then
-            printf '%s\n' "refs/heads/$candidate"
-            return
-        fi
-    done
-    git -C "$repo_root" rev-parse --verify HEAD
-}
-
 create_workspace() {
     local mode=$1
     shift
@@ -311,12 +298,17 @@ create_workspace() {
         if [[ -n $from ]]; then
             base_revision=$from
             commit=$(resolve_commit "$base_revision") || {
-                base_revision="refs/remotes/origin/$from"
-                commit=$(resolve_commit "$base_revision") || die "base revision not found: $from"
-            }
+                if [[ $from != HEAD ]]; then
+                    base_revision="refs/remotes/origin/$from"
+                    commit=$(resolve_commit "$base_revision")
+                else
+                    false
+                fi
+            } || die "base revision not found: $from"
         else
-            base_revision=$(default_base) && commit=$(resolve_commit "$base_revision") ||
-                die "cannot resolve a default base; make an initial commit or specify --from"
+            commit=$(resolve_commit HEAD) ||
+                die "base revision not found: HEAD"
+            base_revision=$(git symbolic-ref --quiet --short HEAD) || base_revision=HEAD
         fi
         printf 'wt: creating worktree %s from %s\n' "$workspace" "$base_revision"
         git worktree add -b "$workspace" -- "$selected" "$commit" ||
