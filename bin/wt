@@ -1,347 +1,71 @@
-#!/usr/bin/env python3
-"""wt — manage Git worktrees in Rex (local Mac server).
+#!/usr/bin/env bash
+# Dispatch wt to Rex when a local Rex server is available, or fall back to tmux.
 
-  wt --session NAME [--from REV] [--pi] [-- COMMAND [ARG...]]
-  wt --window  NAME [--from REV] [--pi] [-- COMMAND [ARG...]]
-  wt --session|--window --reattach [NAME] [--pi] [-- COMMAND [ARG...]]
-  wt --close NAME
+wt_lib="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib"
 
-Create a checkout in <primary>.worktrees/NAME, or reopen a registered checkout
-with --reattach (omit NAME for fzf). --window uses the calling Rex session.
---pi opens nvim and a named Pi side by side. Reuse never reruns a command.
---close requires the exact name, keeps branches, and never forces Git removal.
-Ctrl-J then t opens the native picker when the rex/wt.lua action is installed.
-"""
-import fcntl
-import hashlib
-import json
-import os
-from pathlib import Path
-import re
-import shutil
-import subprocess as sp
-import sys
-import tempfile
+find_rex() {
+    local exe
+    if exe=$(command -v rex 2>/dev/null); then
+        printf '%s\n' "$exe"
+        return 0
+    fi
+    if [[ $(uname -s) == Darwin ]]; then
+        local candidate
+        for candidate in \
+            "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex" \
+            "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+        do
+            if [[ -x $candidate ]]; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    fi
+    return 1
+}
 
+rex_server_available() {
+    local rex_bin
+    rex_bin=$(find_rex) || return 1
+    local -a cmd=("$rex_bin" --autostart=false)
+    if [[ -n ${REX_SERVER:-} ]]; then
+        [[ $REX_SERVER == unix://* ]] || return 1
+        cmd+=(-S "$REX_SERVER")
+    fi
+    local out re
+    out=$("${cmd[@]}" whoami --json 2>/dev/null) || return 1
+    re='"endpoint"[[:space:]]*:[[:space:]]*"unix://'
+    [[ $out =~ $re ]]
+}
 
-class Error(Exception):
-    pass
+# Internal picker subcommands belong strictly to rex/wt.lua.
+case ${1:-} in
+    --picker-list|--picker-open)
+        exec "$wt_lib/wt-rex" "$@"
+        ;;
+esac
 
+case ${WT_BACKEND:-auto} in
+    rex)
+        exec "$wt_lib/wt-rex" "$@"
+        ;;
+    tmux)
+        exec "$wt_lib/wt-tmux" "$@"
+        ;;
+    auto|'')
+        ;;
+    *)
+        printf 'wt: invalid WT_BACKEND %q (expected auto, rex, or tmux)\n' "$WT_BACKEND" >&2
+        exit 2
+        ;;
+esac
 
-class Usage(Error):
-    pass
+if [[ -n ${TMUX:-} ]]; then
+    exec "$wt_lib/wt-tmux" "$@"
+fi
 
+if [[ -n ${REX_BLOCK:-} ]] || rex_server_available; then
+    exec "$wt_lib/wt-rex" "$@"
+fi
 
-def run(argv, *, cwd=None, data=None):
-    p = sp.run(argv, cwd=cwd, input=data, stdout=sp.PIPE, stderr=sp.PIPE)
-    if p.returncode:
-        raise Error(os.fsdecode(p.stderr).strip() or f'{argv[0]} exited {p.returncode}')
-    return p.stdout
-
-
-class Repo:
-    def __init__(self):
-        data = run(['git', 'worktree', 'list', '--porcelain', '-z'])
-        self.paths = [Path(os.fsdecode(s[9:])) for s in data.split(b'\0') if s.startswith(b'worktree ')]
-        if not self.paths or self.git('rev-parse', '--is-inside-work-tree') != 'true':
-            raise Error('not in a repository with a primary checkout')
-        self.root = self.paths[0]
-
-    def git(self, *args):
-        return os.fsdecode(run(['git', *args], cwd=self.paths[0])).rstrip('\n')
-
-    def directory(self, name):
-        if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]*', name):
-            raise Error(f'invalid workspace name: {name!r}')
-        return self.root.with_name(self.root.name + '.worktrees') / name
-
-    def check(self, path):
-        if path not in self.paths or not path.is_dir():
-            raise Error(f'not a registered, existing worktree: {path}')
-        top = os.fsdecode(run(['git', 'rev-parse', '--show-toplevel'], cwd=path)).rstrip('\n')
-        common = ['rev-parse', '--path-format=absolute', '--git-common-dir']
-        if Path(top) != path or os.fsdecode(run(['git', *common], cwd=path)).rstrip('\n') != self.git(*common):
-            raise Error(f'checkout does not belong to this repository: {path}')
-
-    def exists(self, ref):
-        return sp.run(['git', 'show-ref', '--verify', '--quiet', ref], cwd=self.root).returncode == 0
-
-    def create(self, path, base):
-        if os.path.lexists(path) or path in self.paths:
-            raise Error(f'workspace already exists: {path} (use --reattach)')
-        name = path.name
-        if self.exists('refs/heads/' + name):
-            if base and base != name:
-                raise Error(f'branch {name} already exists; omit --from to use it')
-            self.git('worktree', 'add', '--', path, name)
-            return
-        if not base:
-            remote = sp.run(['git', 'symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], cwd=self.root, stdout=sp.PIPE)
-            branch = os.fsdecode(remote.stdout).strip().removeprefix('refs/remotes/origin/')
-            base = next(('refs/heads/' + b for b in (branch, 'main', 'master') if b and self.exists('refs/heads/' + b)), 'HEAD')
-        for ref in (base, 'refs/remotes/origin/' + base):
-            try:
-                commit = self.git('rev-parse', '--verify', '--quiet', '--end-of-options', ref + '^{commit}')
-                break
-            except Error:
-                continue
-        else:
-            raise Error(f'base revision not found: {base}')
-        self.git('worktree', 'add', '-b', name, '--', path, commit)
-
-
-def parse(args):
-    mode, *args = args
-    if mode == '--close' and len(args) == 1:
-        return mode, args[0], None, False, False, []
-    if mode not in ('--window', '--session'):
-        raise Usage('expected --window, --session, or --close NAME')
-    name = base = None
-    reuse = pi = False
-    command = []
-    while args:
-        arg = args.pop(0)
-        if arg == '--':
-            command = args
-            break
-        if arg == '--pi':
-            pi = True
-        elif arg == '--reattach':
-            reuse = True
-        elif arg == '--from' and args and args[0]:
-            base = args.pop(0)
-        elif arg.startswith('-'):
-            raise Usage(f'invalid or incomplete option: {arg}')
-        elif name is None:
-            name = arg
-        else:
-            command = [arg, *args]
-            break
-    if (not name and not reuse) or (reuse and base) or (pi and command):
-        raise Usage('expected a name; --reattach excludes --from, --pi excludes COMMAND')
-    return mode, name, base, reuse, pi, command
-
-
-class Rex:
-    def __init__(self):
-        bundled = '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex'
-        self.cli = [shutil.which('rex') or bundled, '--autostart=false']
-        server = os.getenv('REX_SERVER')
-        if server:
-            if not server.startswith('unix://'):
-                raise Error('wt operates on local Git checkouts; expected a local Unix Rex server')
-            self.cli += ['-S', server]
-        self.me = json.loads(run([*self.cli, 'whoami', '--json']))
-        if not self.me['endpoint'].startswith('unix://'):
-            raise Error('wt requires a local Rex server')
-        block = os.getenv('REX_BLOCK')
-        if block and self.me.get('block_id') != block:
-            raise Error('calling Rex block no longer exists on this server')
-        self.here = self.me.get('session_id') if block else None
-
-    def api(self, method, **args):
-        return json.loads(run([*self.cli, 'api', 'call', method, '-'], data=json.dumps(args).encode()))
-
-    def show(self, target):
-        # Focus inside an already visible session without remote-controlling an app.
-        if target['session_id'] == self.here:
-            if 'window_id' in target:
-                self.api('session.focus_window', **target)
-            return
-        cli = self.cli
-        if not os.getenv('REX_CLIENT'):
-            clients = json.loads(run([*cli, 'client', 'ls', '--json']))['clients']
-            mac = [c['client_id'] for c in clients if c.get('info', {}).get('kind') == 'app'
-                   and c['info'].get('platform') == 'macos' and c['principal'].get('transport') == 'unix']
-            if len(mac) != 1:
-                raise Error('target is ready; select it in Rex or set REX_CLIENT to the desired app')
-            cli = [*cli, '-C', mac[0]]
-        run([*cli, 'do', 'session.select', *(f'{k}={v}' for k, v in target.items())])
-
-
-def workspace_label(repo, path):
-    return f'{repo.root.name}|{path.name}'
-
-
-def layout(path, command, pi, repo):
-    def terminal(argv):
-        opts = {'cwd': str(path)}
-        if argv:
-            opts['command'] = argv
-        return {'block': {'flavor': 'com.superlogical.terminal.shell', 'options': opts}}
-    if not pi:
-        return terminal(command)
-    for exe in ('nvim', 'pi'):
-        if not shutil.which(exe):
-            raise Error(f'--pi requires {exe} on PATH')
-    launcher = Path(__file__).resolve().parents[1] / 'lib/wt-pi.py'
-    return {'split': {'direction': 'horizontal', 'ratio': 0.5, 'before': terminal([shutil.which('nvim')]),
-                      'after': terminal([sys.executable, str(launcher), workspace_label(repo, path), shutil.which('pi')])}}
-
-
-class Targets:
-    """One locked file per local server and canonical checkout. Never adopt labels."""
-    def __init__(self, rex, path):
-        self.rex = rex
-        directory = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'wt-rex'
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        key = hashlib.sha256(os.fsencode(rex.me['endpoint'] + '\0' + str(path))).hexdigest()
-        self.file = directory / (key + '.json')
-        self.lock = (directory / (key + '.lock')).open('a')
-
-    def __enter__(self):
-        fcntl.flock(self.lock, fcntl.LOCK_EX)
-        self.records = json.loads(self.file.read_bytes()) if self.file.exists() else []
-        return self
-
-    def __exit__(self, *exc):
-        self.lock.close()
-
-    def save(self):
-        with tempfile.NamedTemporaryFile(dir=self.file.parent, delete=False, mode='w') as f:
-            json.dump(self.records, f)
-        os.replace(f.name, self.file)
-
-    def live(self):
-        # A window can be transferred to another session. Resolve its current
-        # location rather than treating its original session as its identity.
-        if not self.records:
-            return []
-        sessions, windows = {}, {}
-        for s in self.rex.api('session.list')['sessions']:
-            sid = s['session_id']
-            view = self.rex.api('session.view', session_id=sid)
-            sessions[sid] = view.get('windows') or []
-            for w in sessions[sid]:
-                windows[w['window_id']] = (sid, w)
-        live = []
-        for r in self.records:
-            sid, wid = r['session'], r['window']
-            if r['kind'] == '--session' and sid in sessions and (wid not in windows or windows[wid][0] == sid):
-                live.append((r, {'session_id': sid}, sessions[sid]))
-            elif wid in windows:
-                sid, w = windows[wid]
-                live.append((r, {'session_id': sid, 'window_id': wid}, [w]))
-        return live
-
-    def new(self, mode, path, repo, panes):
-        args = {'window_label': 'ωτ:' + path.name, 'layout': panes}
-        if mode == '--window':
-            sid = self.rex.here
-            w = self.rex.api('session.new_window', session_id=sid, focus=False, **args)
-        else:
-            label = re.sub(r'[.:]', '_', workspace_label(repo, path))
-            s = self.rex.api('session.create', label=label, initial_windows=[args])
-            sid, w = s['session_id'], s['initial_windows'][0]
-        self.records.append({'kind': mode, 'session': sid, 'window': w['window_id'], 'blocks': w['block_ids']})
-        self.save()
-        return {'session_id': sid, **({'window_id': w['window_id']} if mode == '--window' else {})}
-
-
-def one(matches):
-    if len(matches) > 1:
-        raise Error('ambiguous Rex targets; close the extra target manually and retry')
-    return matches[0] if matches else None
-
-
-def close(repo, rex, targets, path):
-    def checked_target():
-        match = one(targets.live())
-        if not match:
-            return None
-        record, target, windows = match
-        blocks = {b['block_id'] for w in windows for layer in w['layers'] for b in layer['blocks']}
-        if 'window_id' not in target:
-            # Destroying a session also kills detached blocks absent from its window layouts.
-            blocks.update(b['block_id'] for b in rex.api('session.list_blocks', **target).get('blocks', []))
-        if {w['window_id'] for w in windows} != {record['window']} or not blocks.issubset(record['blocks']):
-            raise Error('target layout contains unrelated work; close the Rex target manually first')
-        if target['session_id'] == rex.here and ('window_id' not in target or target['window_id'] == rex.me.get('window_id')):
-            raise Error('run --close from outside the Rex target being closed')
-        return target
-    target = checked_target()
-    print(f'Close workspace: {path}\n{repo.git("-C", path, "status", "--short", "--branch")}\nRex target: {target or "none"}')
-    if input(f'Branches will be kept. Type {path.name!r} to confirm: ') != path.name:
-        raise Error('confirmation did not match; nothing removed')
-    if checked_target() != target:
-        raise Error('Rex target changed; nothing removed')
-    repo.git('worktree', 'remove', '--', path)  # No --force; only close after successful Git removal.
-    if target:
-        if checked_target() != target:
-            raise Error('worktree removed but Rex target changed; left open')
-        rex.api('session.close_window' if 'window_id' in target else 'session.destroy', **target)
-    targets.records.clear()
-    targets.save()
-    print(f'Closed workspace {path.name}.')
-
-
-def main(args):
-    if args in (['--help'], ['-h']):
-        print(__doc__)
-        return
-    if not args:
-        raise Usage('see wt --help')
-    # The native action passes the exact path selected from Git (including
-    # external checkouts), and dispatches UI focus itself on the invoking app.
-    picker = args[0] == '--picker-open'
-    existing = None
-    if picker:
-        if len(args) < 3 or args[2] not in ('--session', '--window'):
-            raise Usage('invalid picker request')
-        existing = Path(args[1]) if args[1] else None
-        args = args[2:]
-    if args == ['--picker-list']:
-        print(json.dumps([str(p) for p in Repo().paths if p.is_dir()]))
-        return
-    mode, name, base, reuse, pi, command = parse(args)
-    repo = Repo()
-    if existing is not None:
-        if not reuse:
-            raise Usage('a picked checkout requires --reattach')
-        path = existing
-    elif name:
-        path = repo.directory(name if mode == '--close' else re.sub(r'[/.:]', '_', name))
-    else:
-        choices = b''.join(os.fsencode(p) + b'\0' for p in repo.paths if p.is_dir())
-        p = sp.run(['fzf', '--read0', '--print0', '--prompt=Worktree> '], input=choices, stdout=sp.PIPE)
-        if p.returncode in (1, 130):
-            return
-        if p.returncode:
-            raise Error('worktree picker failed')
-        path = Path(os.fsdecode(p.stdout.rstrip(b'\0')))
-    if reuse or mode == '--close':
-        repo.check(path)
-    rex = Rex()
-    if mode == '--window' and not rex.here:
-        raise Error('--window requires a valid calling Rex block')
-    with Targets(rex, path) as targets:
-        if mode == '--close':
-            close(repo, rex, targets, path)
-            return
-        live = targets.live()
-        if not reuse and live:
-            raise Error('workspace already has a Rex target; use --reattach')
-        matches = [item for item in live if
-                   ('window_id' not in item[1] if mode == '--session' else
-                    'window_id' in item[1] and item[1]['session_id'] == rex.here)]
-        match = one(matches)
-        if match:
-            target = match[1]
-        else:
-            panes = layout(path, command, pi, repo)
-            if not reuse:
-                repo.create(path, base)
-            targets.records = [item[0] for item in live]
-            target = targets.new(mode, path, repo, panes)
-    if picker:
-        print(json.dumps(target))
-    else:
-        rex.show(target)
-
-
-if __name__ == '__main__':
-    try:
-        main(sys.argv[1:])
-    except (Error, OSError, EOFError, ValueError) as e:
-        print(f'wt: {e}', file=sys.stderr)
-        sys.exit(2 if isinstance(e, Usage) else 1)
+exec "$wt_lib/wt-tmux" "$@"
