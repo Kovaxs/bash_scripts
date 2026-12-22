@@ -2,7 +2,7 @@
 #
 # Install bin/* commands into $HOME/.local/bin, Pi extension for spi, and
 # Rex Lua actions when Rex is available. On Linux or other machines without
-# Rex, setup skips Rex config and wt automatically falls back to tmux.
+# Rex, setup skips Rex config and wt/ts automatically fall back to tmux.
 # Safe to run as ./setup.sh, or to source from bash or zsh.
 
 # Resolve the folder this script lives in at top level so zsh $0 stays valid.
@@ -19,9 +19,9 @@ _setup_usage() {
   cat <<'EOF'
 Usage: setup.sh [--auto | --tmux | --rex | --help]
 
-  --auto   Install commands (wt uses Rex when available and falls back to tmux)
-           and install Rex Lua actions only if Rex is found (default).
-  --tmux   Pin wt directly to the tmux backend and skip Rex setup.
+  --auto   Install commands (wt and ts use Rex when available and fall back to
+           tmux) and install Rex Lua actions only if Rex is found (default).
+  --tmux   Pin wt and ts directly to the tmux backend and skip Rex setup.
   --rex    Require Rex and install Rex Lua actions alongside the commands.
   --help   Show this help message.
 EOF
@@ -141,9 +141,9 @@ _setup_main() {
   # whereas bash passes the literal pattern through.
   find "$source_folder" -mindepth 1 -maxdepth 1 -type f | while IFS= read -r file; do
     name="$(basename "$file")"
-    if [ "$mode" = "tmux" ] && [ "$name" = "wt" ] && [ -f "$repo_root/lib/wt-tmux" ]; then
-      ln -sf "$repo_root/lib/wt-tmux" "$HOME/.local/bin/wt"
-      echo "Symlink created for: $repo_root/lib/wt-tmux -> $HOME/.local/bin/wt"
+    if [ "$mode" = "tmux" ] && [ -f "$repo_root/lib/${name}-tmux" ]; then
+      ln -sf "$repo_root/lib/${name}-tmux" "$HOME/.local/bin/$name"
+      echo "Symlink created for: $repo_root/lib/${name}-tmux -> $HOME/.local/bin/$name"
     else
       ln -sf "$file" "$HOME/.local/bin/$name"
       echo "Symlink created for: $file"
@@ -162,15 +162,15 @@ _setup_main() {
   fi
 
   if [ "$mode" = "tmux" ]; then
-    echo "Configured wt for tmux backend (Rex setup skipped)"
+    echo "Configured wt and ts for tmux backend (Rex setup skipped)"
     if ! command -v tmux >/dev/null 2>&1; then
       echo "Warning: tmux was not found on PATH; install tmux to use wt and ts" >&2
     fi
   elif [ -n "$rex_bin" ]; then
     _setup_install_rex_config "$repo_root"
-    echo "Rex detected ($rex_bin); wt uses Rex when available and falls back to tmux"
+    echo "Rex detected ($rex_bin); wt and ts use Rex when available and fall back to tmux"
   else
-    echo "Rex not found; skipping Rex setup (wt will fall back to tmux)"
+    echo "Rex not found; skipping Rex setup (wt and ts will fall back to tmux)"
     if ! command -v tmux >/dev/null 2>&1; then
       echo "Warning: neither rex nor tmux found on PATH; install tmux to use wt and ts" >&2
     fi

@@ -52,7 +52,7 @@ if args[0] == "has-session":
 
         self.env = {
             k: v for k, v in os.environ.items()
-            if not k.startswith(("REX_", "TMUX", "XDG_", "PI_CODING_AGENT_", "WT_", "GIT_"))
+            if not k.startswith(("REX_", "TMUX", "XDG_", "PI_CODING_AGENT_", "WT_", "TS_", "GIT_"))
         }
         self.env.update(
             HOME=str(self.home),
@@ -108,9 +108,15 @@ if args[0] == "has-session":
                 cwd=repo, env=self.env, text=True, capture_output=True,
             )
             self.assertEqual(wt_run.returncode, 0, wt_run.stderr)
+            ts_run = subprocess.run(
+                [str(local_bin / "ts"), str(repo)],
+                cwd=self.root, env=self.env, text=True, capture_output=True,
+            )
+            self.assertEqual(ts_run.returncode, 0, ts_run.stderr)
             calls = [json.loads(line) for line in self.tmux_log.read_text().splitlines()]
             expected = repo.with_name("repo.worktrees") / "demo"
             self.assertIn(["new-session", "-ds", "repo_demo", "-c", str(expected)], calls)
+            self.assertIn(["new-session", "-ds", "repo", "-c", str(repo)], calls)
 
     def test_linux_without_rex_or_tmux_warns_but_succeeds(self):
         (self.fake_bin / "tmux").unlink()
@@ -120,18 +126,21 @@ if args[0] == "has-session":
         self.assertTrue((self.home / ".local" / "bin" / "wt").is_symlink())
         self.assertFalse((self.home / ".config" / "rex").exists())
 
-    def test_tmux_flag_pins_wt_and_skips_rex_even_when_rex_present(self):
+    def test_tmux_flag_pins_wt_and_ts_and_skips_rex_even_when_rex_present(self):
         self.write_tool("rex", "#!/bin/sh\nexit 0\n")
         result = self.run_setup("--tmux")
         self.assertEqual(result.returncode, 0, result.stderr)
         wt_link = self.home / ".local" / "bin" / "wt"
+        ts_link = self.home / ".local" / "bin" / "ts"
         self.assertEqual(wt_link.resolve(), (ROOT / "lib" / "wt-tmux").resolve())
+        self.assertEqual(ts_link.resolve(), (ROOT / "lib" / "ts-tmux").resolve())
         self.assertFalse((self.home / ".config" / "rex").exists())
 
-        # Switching back to --auto restores bin/wt.
+        # Switching back to --auto restores bin/wt and bin/ts.
         auto_result = self.run_setup("--auto")
         self.assertEqual(auto_result.returncode, 0, auto_result.stderr)
         self.assertEqual(wt_link.resolve(), (ROOT / "bin" / "wt").resolve())
+        self.assertEqual(ts_link.resolve(), (ROOT / "bin" / "ts").resolve())
         self.assertTrue((self.home / ".config" / "rex" / "wt.lua").is_file())
 
     def test_auto_with_rex_installs_lua_actions_idempotently(self):
@@ -218,6 +227,7 @@ if args[0] == "has-session":
                 )
                 self.assertEqual(tmux_probe.returncode, 0, (shell, tmux_probe.stdout, tmux_probe.stderr))
                 self.assertEqual((home / ".local" / "bin" / "wt").resolve(), (ROOT / "lib" / "wt-tmux").resolve())
+                self.assertEqual((home / ".local" / "bin" / "ts").resolve(), (ROOT / "lib" / "ts-tmux").resolve())
 
 
 if __name__ == "__main__":
