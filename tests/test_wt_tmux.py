@@ -333,8 +333,49 @@ sys.stdout.buffer.write(pick + b"\\n")
         self.assert_ok(self.run_wt("--window", "remote-work", "--from", "upstream", cwd=self.workspace))
         self.assertEqual(self.git("rev-parse", "remote-work").stdout, tip)
         self.assert_ok(self.run_wt("--window", "local-work", cwd=self.workspace))
-        self.assertEqual(self.git("rev-parse", "local-work").stdout, self.git("rev-parse", "main").stdout)
+        self.assertEqual(self.git("rev-parse", "local-work").stdout, tip)
         self.assertTrue((self.workspace.parent / "local-work").is_dir())
+
+    def test_default_base_is_current_head(self):
+        main_commit = self.git("rev-parse", "main").stdout.strip()
+        self.git("update-ref", "refs/remotes/origin/main", main_commit)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+        # Primary checkout on a non-default branch ignores origin/HEAD and main.
+        self.git("checkout", "-b", "topic")
+        topic_commit = self.commit_file(self.repo, "topic.txt", "topic\n").strip()
+        self.assertNotEqual(topic_commit, main_commit)
+        self.assert_ok(self.run_wt("--window", "from-topic"))
+        self.assertEqual(self.git("rev-parse", "from-topic").stdout.strip(), topic_commit)
+
+        # Primary checkout on a detached HEAD starts from that commit.
+        self.git("checkout", "--detach", "HEAD")
+        detached_commit = self.commit_file(self.repo, "detached.txt", "detached\n").strip()
+        self.assert_ok(self.run_wt("--window", "from-detached"))
+        self.assertEqual(self.git("rev-parse", "from-detached").stdout.strip(), detached_commit)
+
+        # Linked worktree uses its own branch/HEAD, not the primary checkout's.
+        linked = self.workspace.parent / "from-topic"
+        linked_parent = self.commit_file(linked, "linked1.txt", "one\n").strip()
+        linked_tip = self.commit_file(linked, "linked2.txt", "two\n").strip()
+        self.assert_ok(self.run_wt("--window", "from-linked", cwd=linked))
+        self.assertEqual(self.git("rev-parse", "from-linked").stdout.strip(), linked_tip)
+        self.assert_ok(self.run_wt("--window", "from-linked-parent", "--from", "HEAD~1", cwd=linked))
+        self.assertEqual(self.git("rev-parse", "from-linked-parent").stdout.strip(), linked_parent)
+
+        # Linked worktree on a detached HEAD starts from that detached commit.
+        self.git("checkout", "--detach", "HEAD", cwd=linked)
+        linked_detached = self.commit_file(linked, "linked-detached.txt", "det\n").strip()
+        self.assert_ok(self.run_wt("--window", "from-linked-detached", cwd=linked))
+        self.assertEqual(self.git("rev-parse", "from-linked-detached").stdout.strip(), linked_detached)
+
+        # Unborn HEAD fails rather than falling back to origin/HEAD or main.
+        self.git("checkout", "--orphan", "unborn")
+        for args in (("--window", "from-unborn"), ("--window", "from-unborn-head", "--from", "HEAD")):
+            res = self.run_wt(*args)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("base revision not found: HEAD", res.stderr)
+            self.assertFalse((self.workspace.parent / args[1]).exists())
 
     def test_close_confirmation_dirty_refusal_and_branch_reuse(self):
         def close(answer):

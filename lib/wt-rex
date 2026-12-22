@@ -7,7 +7,8 @@
   wt --close NAME
 
 Create a checkout in <primary>.worktrees/NAME, or reopen a registered checkout
-with --reattach (omit NAME for fzf). --window uses the calling Rex session.
+with --reattach (omit NAME for fzf). New branches start from the current HEAD
+unless --from REV is given. --window uses the calling Rex session.
 --pi opens nvim and a named Pi side by side. Reuse never reruns a command.
 --close requires the exact name, keeps branches, and never forces Git removal.
 Ctrl-J then t opens the native picker when the rex/wt.lua action is installed.
@@ -76,18 +77,17 @@ class Repo:
                 raise Error(f'branch {name} already exists; omit --from to use it')
             self.git('worktree', 'add', '--', path, name)
             return
-        if not base:
-            remote = sp.run(['git', 'symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], cwd=self.root, stdout=sp.PIPE)
-            branch = os.fsdecode(remote.stdout).strip().removeprefix('refs/remotes/origin/')
-            base = next(('refs/heads/' + b for b in (branch, 'main', 'master') if b and self.exists('refs/heads/' + b)), 'HEAD')
-        for ref in (base, 'refs/remotes/origin/' + base):
+        candidates = ('HEAD',) if not base or base == 'HEAD' else (base, 'refs/remotes/origin/' + base)
+        for ref in candidates:
             try:
-                commit = self.git('rev-parse', '--verify', '--quiet', '--end-of-options', ref + '^{commit}')
+                commit = os.fsdecode(run(
+                    ['git', 'rev-parse', '--verify', '--quiet', '--end-of-options', ref + '^{commit}']
+                )).rstrip('\n')
                 break
             except Error:
                 continue
         else:
-            raise Error(f'base revision not found: {base}')
+            raise Error(f'base revision not found: {base or "HEAD"}')
         self.git('worktree', 'add', '-b', name, '--', path, commit)
 
 

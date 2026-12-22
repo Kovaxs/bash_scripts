@@ -192,3 +192,48 @@ require('wt')
         del self.env['REX_BLOCK']
         self.assertNotEqual(self.run_cmd(WT, '--window', 'feature').returncode, 0)
         self.assertFalse(self.tree.exists())
+
+    def test_default_base_is_current_head(self):
+        main_commit = self.git('rev-parse', 'main')
+        self.git('update-ref', 'refs/remotes/origin/main', main_commit)
+        self.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+
+        # Primary checkout on a non-default branch ignores origin/HEAD and main.
+        self.git('checkout', '-b', 'topic')
+        self.git('commit', '--allow-empty', '-m', 'topic commit')
+        topic_commit = self.git('rev-parse', 'HEAD')
+        self.assertNotEqual(topic_commit, main_commit)
+        self.ok(WT, '--window', 'from-topic')
+        self.assertEqual(self.git('rev-parse', 'from-topic'), topic_commit)
+
+        # Primary checkout on a detached HEAD starts from that commit.
+        self.git('checkout', '--detach', 'HEAD')
+        self.git('commit', '--allow-empty', '-m', 'detached commit')
+        detached_commit = self.git('rev-parse', 'HEAD')
+        self.ok(WT, '--window', 'from-detached')
+        self.assertEqual(self.git('rev-parse', 'from-detached'), detached_commit)
+
+        # Linked worktree uses its own branch/HEAD, not the primary checkout's.
+        linked = self.home / 'my repo.worktrees/from-topic'
+        self.ok('git', 'commit', '--allow-empty', '-m', 'linked commit 1', cwd=linked)
+        linked_parent = self.ok('git', 'rev-parse', 'HEAD', cwd=linked).strip()
+        self.ok('git', 'commit', '--allow-empty', '-m', 'linked commit 2', cwd=linked)
+        linked_tip = self.ok('git', 'rev-parse', 'HEAD', cwd=linked).strip()
+        self.ok(WT, '--window', 'from-linked', cwd=linked)
+        self.assertEqual(self.git('rev-parse', 'from-linked'), linked_tip)
+        self.ok(WT, '--window', 'from-linked-parent', '--from', 'HEAD~1', cwd=linked)
+        self.assertEqual(self.git('rev-parse', 'from-linked-parent'), linked_parent)
+
+        # Linked worktree on a detached HEAD starts from that detached commit.
+        self.ok('git', 'checkout', '--detach', 'HEAD', cwd=linked)
+        self.ok('git', 'commit', '--allow-empty', '-m', 'linked detached', cwd=linked)
+        linked_detached = self.ok('git', 'rev-parse', 'HEAD', cwd=linked).strip()
+        self.ok(WT, '--window', 'from-linked-detached', cwd=linked)
+        self.assertEqual(self.git('rev-parse', 'from-linked-detached'), linked_detached)
+
+        # Unborn HEAD fails rather than falling back to origin/HEAD or main.
+        self.git('checkout', '--orphan', 'unborn')
+        res = self.run_cmd(WT, '--window', 'from-unborn')
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('base revision not found: HEAD', res.stderr)
+        self.assertFalse((self.home / 'my repo.worktrees/from-unborn').exists())
