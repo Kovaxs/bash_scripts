@@ -1,4 +1,4 @@
-# Shared by bin/ts and lib/wt-tmux.
+# Shared by lib/ts-tmux and lib/wt-tmux.
 open_session() {
     local selected=$1
     local selected_name=$2

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+
+ts_lib="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+source "$ts_lib/tmux-session.bash" || exit 1
+
+usage() {
+    cat <<'EOF'
+Usage: ts [directory]
+
+Open or switch to a session for a directory in Rex (when available) or tmux.
+With no directory, choose one from ~/workspace using fzf.
+Set TS_BACKEND=tmux or TS_BACKEND=rex to override automatic backend selection.
+For Git worktrees, see wt --help.
+EOF
+}
+
+case ${1:-} in
+    --help|-h) usage; exit 0 ;;
+    --session|--window|--close)
+        printf 'ts: worktree commands moved to wt; use wt %s\n' "$1" >&2
+        exit 2
+        ;;
+    --*) usage >&2; exit 2 ;;
+esac
+
+case $# in
+    0)
+        selected=$(find "$HOME/workspace" -mindepth 1 -maxdepth 1 -type d | fzf)
+        [[ -n $selected ]] || exit 0
+        ;;
+    1)
+        selected=$(CDPATH= cd -- "${1/#\~/$HOME}" 2>/dev/null && pwd) || {
+            printf 'ts: not a directory: %s\n' "$1" >&2
+            exit 1
+        }
+        ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+selected_name=$(basename "$selected" | tr . _)
+open_session "$selected" "$selected_name"

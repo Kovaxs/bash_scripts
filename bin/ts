@@ -1,38 +1,37 @@
 #!/usr/bin/env bash
+# Dispatch ts to Rex when a local Rex server is available, or fall back to tmux.
 
-source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/tmux-session.bash" || exit 1
+ts_lib="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib"
+source "$ts_lib/rex-detect.bash" || exit 1
 
-usage() {
-    cat <<'EOF'
-Usage: ts [directory]
-
-Open or switch to a tmux session for a directory. With no directory,
-choose one from ~/workspace using fzf. For Git worktrees, see wt --help.
-EOF
-}
-
+# Internal picker subcommands belong strictly to rex/rxs.lua.
 case ${1:-} in
-    --help|-h) usage; exit 0 ;;
-    --session|--window|--close)
-        printf 'ts: worktree commands moved to wt; use wt %s\n' "$1" >&2
+    --picker-list|--picker-open)
+        exec "$ts_lib/ts-rex" "$@"
+        ;;
+esac
+
+case ${TS_BACKEND:-auto} in
+    rex)
+        exec "$ts_lib/ts-rex" "$@"
+        ;;
+    tmux)
+        exec "$ts_lib/ts-tmux" "$@"
+        ;;
+    auto|'')
+        ;;
+    *)
+        printf 'ts: invalid TS_BACKEND %q (expected auto, rex, or tmux)\n' "$TS_BACKEND" >&2
         exit 2
         ;;
-    --*) usage >&2; exit 2 ;;
 esac
 
-case $# in
-    0)
-        selected=$(find "$HOME/workspace" -mindepth 1 -maxdepth 1 -type d | fzf)
-        [[ -n $selected ]] || exit 0
-        ;;
-    1)
-        selected=$(CDPATH= cd -- "${1/#\~/$HOME}" 2>/dev/null && pwd) || {
-            printf 'ts: not a directory: %s\n' "$1" >&2
-            exit 1
-        }
-        ;;
-    *) usage >&2; exit 2 ;;
-esac
+if [[ -n ${TMUX:-} ]]; then
+    exec "$ts_lib/ts-tmux" "$@"
+fi
 
-selected_name=$(basename "$selected" | tr . _)
-open_session "$selected" "$selected_name"
+if [[ -n ${REX_BLOCK:-} ]] || rex_server_available; then
+    exec "$ts_lib/ts-rex" "$@"
+fi
+
+exec "$ts_lib/ts-tmux" "$@"
