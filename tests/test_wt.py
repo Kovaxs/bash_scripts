@@ -21,7 +21,7 @@ class Worktrees(unittest.TestCase):
         self.home = Path(tmp.name).resolve()
         self.repo = self.home / 'my repo'
         self.repo.mkdir()
-        self.tree = self.home / 'my repo.worktrees/feature'
+        self.tree = self.home / 'wt_worktrees' / 'my repo' / 'feature'
         self.sock = 'unix://' + str(self.home / 'rex.sock')
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(('REX_', 'GIT_', 'TMUX'))}
         localbin = self.home / '.local/bin'
@@ -214,7 +214,7 @@ require('wt')
         self.assertEqual(self.git('rev-parse', 'from-detached'), detached_commit)
 
         # Linked worktree uses its own branch/HEAD, not the primary checkout's.
-        linked = self.home / 'my repo.worktrees/from-topic'
+        linked = self.home / 'wt_worktrees' / 'my repo' / 'from-topic'
         self.ok('git', 'commit', '--allow-empty', '-m', 'linked commit 1', cwd=linked)
         linked_parent = self.ok('git', 'rev-parse', 'HEAD', cwd=linked).strip()
         self.ok('git', 'commit', '--allow-empty', '-m', 'linked commit 2', cwd=linked)
@@ -236,7 +236,32 @@ require('wt')
         res = self.run_cmd(WT, '--window', 'from-unborn')
         self.assertNotEqual(res.returncode, 0)
         self.assertIn('base revision not found: HEAD', res.stderr)
-        self.assertFalse((self.home / 'my repo.worktrees/from-unborn').exists())
+        self.assertFalse((self.home / 'wt_worktrees' / 'my repo' / 'from-unborn').exists())
+
+    def test_default_worktrees_dir_creation_and_legacy_fallback(self):
+        wt_root = self.home / 'wt_worktrees'
+        self.assertFalse(wt_root.exists())
+
+        # Creating a worktree creates ~/wt_worktrees/<repo>/<name>.
+        self.ok(WT, '--window', 'fresh')
+        fresh = wt_root / 'my repo' / 'fresh'
+        self.assertTrue(wt_root.is_dir())
+        self.assertTrue(fresh.is_dir())
+
+        # Existing legacy worktree at <repo>.worktrees/<name> can be reattached and closed.
+        legacy = self.repo.with_name('my repo.worktrees') / 'legacy-feat'
+        self.git('worktree', 'add', '-b', 'legacy-feat', str(legacy))
+        self.ok(WT, '--window', '--reattach', 'legacy-feat')
+        self.assertEqual(self.windows()[-1]['label'], 'ωτ:legacy-feat')
+        self.ok(WT, '--close', 'legacy-feat', input='legacy-feat\n')
+        self.assertFalse(legacy.exists())
+
+        # Ambiguity between ~/wt_worktrees and legacy location is refused.
+        dup_legacy = self.repo.with_name('my repo.worktrees') / 'fresh'
+        self.git('worktree', 'add', '--detach', str(dup_legacy))
+        res = self.run_cmd(WT, '--window', '--reattach', 'fresh')
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('ambiguous', res.stderr)
 
 
 @unittest.skipUnless(Path(REX).is_file() and shutil.which('git'), 'requires Rex and Git')
@@ -249,7 +274,7 @@ class RemoteWorktrees(unittest.TestCase):
             mac_home.mkdir()
             remote_repo = remote_home / 'remote repo'
             remote_repo.mkdir(parents=True)
-            remote_tree = remote_home / 'remote repo.worktrees/remote-feat'
+            remote_tree = remote_home / 'wt_worktrees' / 'remote repo' / 'remote-feat'
             remote_bin = remote_home / '.local/bin'
             remote_bin.mkdir(parents=True)
             (remote_bin / 'wt').symlink_to(WT)
@@ -375,6 +400,7 @@ require("wt")
                     created = json.loads(res.stdout)
                     self.assertNotEqual(created['session_id'], sid)
                     self.assertTrue(remote_tree.is_dir())
+                    self.assertFalse((mac_home / 'wt_worktrees').exists())
                     self.assertTrue((remote_home / 'state/wt-rex').exists())
                     self.assertFalse((mac_home / 'state/wt-rex').exists())
 

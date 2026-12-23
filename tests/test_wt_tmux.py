@@ -22,13 +22,16 @@ class TmuxWorkspaceTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name).resolve()
+        self.home = root / "home"
+        self.home.mkdir()
         self.repo = root / "test repo"
-        self.workspace = root / "test repo.worktrees" / "feat-ui"
+        self.workspace = self.home / "wt_worktrees" / "test repo" / "feat-ui"
         self.log = root / "tmux.jsonl"
         fake_bin = root / "bin"
         fake_bin.mkdir()
         self.env = {
             **os.environ,
+            "HOME": str(self.home),
             "PATH": f"{fake_bin}:{os.environ['PATH']}",
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -391,6 +394,39 @@ sys.stdout.buffer.write(pick + b"\\n")
         self.assertEqual(self.git("rev-parse", "feat-ui").stdout, tip)
         self.assert_ok(self.run_wt("--window", "feat-ui"))
         self.assertEqual((self.workspace / "work.txt").read_text(), "keep this")
+
+    def test_creates_wt_worktrees_root_and_supports_legacy_and_symlink_home(self):
+        # Fresh HOME without ~/wt_worktrees creates ~/wt_worktrees/<repo>/<name>.
+        fresh_home = self.repo.parent / "fresh-home"
+        fresh_home.mkdir()
+        self.assertFalse((fresh_home / "wt_worktrees").exists())
+        self.assert_ok(self.run_wt("--window", "brand-new", HOME=str(fresh_home)))
+        expected = fresh_home / "wt_worktrees" / "test repo" / "brand-new"
+        self.assertTrue((fresh_home / "wt_worktrees").is_dir())
+        self.assertTrue(expected.is_dir())
+        self.assert_window_created("brand-new", expected)
+
+        # Symlinked HOME resolves to the same canonical path Git registers.
+        home_link = self.repo.parent / "home-link"
+        home_link.symlink_to(fresh_home)
+        self.assert_ok(self.run_wt("--window", "--reattach", "brand-new", HOME=str(home_link)))
+        self.assert_ok(self.run_wt("--close", "brand-new", stdin="brand-new\n", HOME=str(home_link)))
+        self.assertFalse(expected.exists())
+
+        # Legacy <repo>.worktrees/<name> can still be reattached and closed.
+        legacy = self.repo.with_name("test repo.worktrees") / "legacy-ui"
+        self.git("worktree", "add", "-b", "legacy-ui", str(legacy))
+        self.assert_ok(self.run_wt("--window", "--reattach", "legacy-ui"))
+        self.assert_window_created("legacy-ui", legacy)
+        self.assert_ok(self.run_wt("--close", "legacy-ui", stdin="legacy-ui\n"))
+        self.assertFalse(legacy.exists())
+
+        # Ambiguity between ~/wt_worktrees and legacy location is refused.
+        dup_legacy = self.repo.with_name("test repo.worktrees") / "feat-ui"
+        self.git("worktree", "add", "--detach", str(dup_legacy))
+        ambiguous = self.run_wt("--window", "--reattach", "feat-ui")
+        self.assertNotEqual(ambiguous.returncode, 0)
+        self.assertIn("ambiguous", ambiguous.stderr)
 
 
 if __name__ == "__main__":

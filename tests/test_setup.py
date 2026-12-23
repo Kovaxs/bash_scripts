@@ -114,7 +114,7 @@ if args[0] == "has-session":
             )
             self.assertEqual(ts_run.returncode, 0, ts_run.stderr)
             calls = [json.loads(line) for line in self.tmux_log.read_text().splitlines()]
-            expected = repo.with_name("repo.worktrees") / "demo"
+            expected = self.home / "wt_worktrees" / "repo" / "demo"
             self.assertIn(["new-session", "-ds", "repo_demo", "-c", str(expected)], calls)
             self.assertIn(["new-session", "-ds", "repo", "-c", str(repo)], calls)
 

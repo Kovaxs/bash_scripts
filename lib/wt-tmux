@@ -21,7 +21,7 @@ BACKEND
   when Rex is unavailable or when invoked inside tmux.
 
 WORKSPACE MODEL
-  A workspace is a linked Git worktree in <primary-repo>.worktrees/<workspace>,
+  A workspace is a linked Git worktree in ~/wt_worktrees/<repo>/<workspace>,
   on a local branch of the same name. Run workspace commands from the primary
   checkout or any linked worktree.
   Workspace names use letters, digits, '_' and '-'. When creating one,
@@ -89,6 +89,7 @@ require_repo() {
     repo_root=${field#worktree }
     [[ $(git -C "$repo_root" rev-parse --is-inside-work-tree) == true ]] ||
         die "wt requires a non-bare primary checkout"
+    [[ -n ${HOME:-} ]] || die "HOME is not set"
 }
 
 validate_workspace() {
@@ -97,19 +98,42 @@ validate_workspace() {
         die "invalid workspace '$workspace'; use letters, digits, '_' and '-'"
 }
 
+worktrees_root() {
+    local base="$HOME/wt_worktrees"
+    if [[ -e $base ]]; then
+        realpath "$base"
+    else
+        printf '%s/wt_worktrees\n' "$(realpath "$HOME" 2>/dev/null || printf '%s' "$HOME")"
+    fi
+}
+
 workspace_dir() {
+    printf '%s/%s/%s\n' "$(worktrees_root)" "${repo_root##*/}" "$1"
+}
+
+legacy_workspace_dir() {
     printf '%s.worktrees/%s\n' "$repo_root" "$1"
 }
 
 require_workspace() {
     validate_workspace "$1"
-    local directory field registered=false
-    directory=$(workspace_dir "$1")
+    local primary legacy field
+    local -a matches=()
+    primary=$(workspace_dir "$1")
+    legacy=$(legacy_workspace_dir "$1")
     while IFS= read -r -d '' field; do
-        if [[ $field == "worktree $directory" ]]; then registered=true; break; fi
+        if [[ $field == "worktree $primary" ]]; then
+            matches+=("$primary")
+        elif [[ $field == "worktree $legacy" ]]; then
+            matches+=("$legacy")
+        fi
     done < <(git worktree list --porcelain -z)
-    [[ $registered == true ]] || die "Git worktree not found: $1"
-    check_checkout "$directory"
+    if [[ ${#matches[@]} -gt 1 ]]; then
+        die "ambiguous worktree '$1': found at ${matches[0]} and ${matches[1]}"
+    fi
+    [[ ${#matches[@]} -eq 1 ]] || die "Git worktree not found: $1"
+    workspace_path=${matches[0]}
+    check_checkout "$workspace_path"
 }
 
 check_checkout() {
@@ -264,8 +288,12 @@ create_workspace() {
     else
         workspace=$(printf '%s' "$workspace" | tr '/.:' '___')
         validate_workspace "$workspace"
-        selected=$(workspace_dir "$workspace")
-        if [[ $reattach == true ]]; then require_workspace "$workspace"; fi
+        if [[ $reattach == true ]]; then
+            require_workspace "$workspace"
+            selected=$workspace_path
+        else
+            selected=$(workspace_dir "$workspace")
+        fi
     fi
 
     local pi_launcher="$wt_lib/wt-pi.py" pi_base="${repo_root##*/}_$workspace"
@@ -293,6 +321,7 @@ create_workspace() {
         if [[ -n $from && $from != "$workspace" ]]; then
             die "branch $workspace already exists; omit --from to use it"
         fi
+        mkdir -p -- "${selected%/*}" || die "failed to create worktree directory: ${selected%/*}"
         git worktree add -- "$selected" "$workspace" || die "could not open branch: $workspace"
     else
         if [[ -n $from ]]; then
@@ -311,6 +340,7 @@ create_workspace() {
             base_revision=$(git symbolic-ref --quiet --short HEAD) || base_revision=HEAD
         fi
         printf 'wt: creating worktree %s from %s\n' "$workspace" "$base_revision"
+        mkdir -p -- "${selected%/*}" || die "failed to create worktree directory: ${selected%/*}"
         git worktree add -b "$workspace" -- "$selected" "$commit" ||
             die "failed to create Git worktree: $workspace"
     fi
@@ -332,8 +362,7 @@ close_workspace() {
     require_repo
     require_workspace "$workspace"
 
-    local directory
-    directory=$(workspace_dir "$workspace")
+    local directory=$workspace_path
 
     printf 'Close workspace: %s\n' "$workspace"
     printf 'Path:            %s\n\n' "$directory"
