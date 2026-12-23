@@ -237,3 +237,169 @@ require('wt')
         self.assertNotEqual(res.returncode, 0)
         self.assertIn('base revision not found: HEAD', res.stderr)
         self.assertFalse((self.home / 'my repo.worktrees/from-unborn').exists())
+
+
+@unittest.skipUnless(Path(REX).is_file() and shutil.which('git'), 'requires Rex and Git')
+class RemoteWorktrees(unittest.TestCase):
+    def test_remote_session_uses_exec_session(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
+            root = Path(tmp).resolve()
+            mac_home = root / 'mac-home'
+            remote_home = root / 'remote-home'
+            mac_home.mkdir()
+            remote_repo = remote_home / 'remote repo'
+            remote_repo.mkdir(parents=True)
+            remote_tree = remote_home / 'remote repo.worktrees/remote-feat'
+            remote_bin = remote_home / '.local/bin'
+            remote_bin.mkdir(parents=True)
+            (remote_bin / 'wt').symlink_to(WT)
+            for tool in ('nvim', 'pi'):
+                script = remote_bin / tool
+                script.write_text('#!/bin/sh\nexec /bin/sleep 120\n')
+                script.chmod(0o755)
+
+            base_env = {k: v for k, v in os.environ.items() if not k.startswith(('REX_', 'GIT_', 'TMUX'))}
+            base_env.update(
+                HOME=str(remote_home),
+                GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_CONFIG_NOSYSTEM='1',
+            )
+            for args in (
+                ['git', 'init', '-b', 'main'],
+                ['git', 'config', 'user.email', 'test@example.com'],
+                ['git', 'config', 'user.name', 'Test'],
+                ['git', 'commit', '--allow-empty', '-m', 'base'],
+            ):
+                sp.run(args, cwd=remote_repo, env=base_env, check=True, capture_output=True)
+
+            shutil.copy(ROOT / 'rex/wt.lua', mac_home)
+            config = mac_home / 'init.lua'
+            config.write_text(f'''
+local real_exec = rex.exec
+local remote_home = {json.dumps(str(remote_home))}
+local remote_repo = {json.dumps(str(remote_repo))}
+local mac_home = {json.dumps(str(mac_home))}
+local base_path = {json.dumps(os.environ['PATH'])}
+local function fixture(name)
+  local f = io.open(mac_home .. "/" .. name)
+  if f then local s = f:read("*a"); f:close(); return s end
+end
+local session_fn
+session_fn = function(argv, opts)
+  assert(opts and opts.cwd == remote_repo, "unexpected cwd: " .. tostring(opts and opts.cwd))
+  assert(opts.env and opts.env.REX_SERVER and opts.env.REX_BLOCK, "missing REX_SERVER/REX_BLOCK")
+  assert(opts.env.PATH == nil, "must not leak local PATH to remote host")
+  for _, arg in ipairs(argv) do
+    assert(not tostring(arg):find(mac_home, 1, true), "leaked local HOME into argv: " .. tostring(arg))
+  end
+  local fault = fixture("fault")
+  if fault == "timeout" then
+    return {{ok = false, code = -1, output = "", timed_out = true, truncated = false}}
+  elseif fault == "truncated" then
+    return {{ok = true, code = 0, output = "[]", timed_out = false, truncated = true}}
+  elseif fault == "bad_json" then
+    return {{ok = true, code = 0, output = "not json\\r\\n", timed_out = false, truncated = false}}
+  end
+  local exec_env = {{
+    HOME = remote_home,
+    XDG_STATE_HOME = remote_home .. "/state",
+    PATH = base_path,
+    GIT_CONFIG_GLOBAL = "/dev/null",
+    GIT_CONFIG_NOSYSTEM = "1",
+    REX_SERVER = opts.env.REX_SERVER,
+    REX_BLOCK = opts.env.REX_BLOCK,
+  }}
+  local r, err = real_exec(argv, {{cwd = opts.cwd, env = exec_env}})
+  if not r then return nil, err end
+  local out = r.ok and r.stdout or (r.stderr ~= "" and r.stderr or r.stdout)
+  return {{ok = r.ok, code = r.code, output = out .. "\\r\\n", timed_out = r.timed_out, truncated = false}}
+end
+rex.exec = setmetatable({{session = session_fn}}, {{
+  __call = function() error("unexpected local rex.exec for remote session", 0) end,
+}})
+rex.ui.pick = function(p)
+  local id = fixture(p.title == "Worktrees" and "selection" or "layout")
+  if not id then return nil, "cancelled" end
+  for _, item in ipairs(p.items) do if item.id == id then return id end end
+  error("unexpected picker items: " .. id)
+end
+rex.ui.input = function() return "remote-feat" end
+rex.client.queue = function(name, target)
+  assert(name == "session.select" and target and target.session_id)
+end
+local orig_action = rex.action
+rex.action = function(spec)
+  local run = spec.run
+  spec.run = function(ctx, args)
+    ctx = ctx or {{}}
+    ctx.block_id = fixture("block")
+    ctx.server = "linux-dev"
+    if fixture("disable_exec_session") then rex.exec.session = nil else rex.exec.session = session_fn end
+    return run(ctx, args)
+  end
+  orig_action(spec)
+end
+require("wt")
+''')
+            sock = 'unix://' + str(root / 'rex.sock')
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('REX_', 'GIT_', 'TMUX'))}
+            env.update(HOME=str(mac_home), SHELL='/bin/sh')
+
+            def run_rex(*args, check=True):
+                return sp.run([REX, '-S', sock, '--autostart=false', *args], env=env,
+                              text=True, capture_output=True, timeout=15, check=check)
+
+            with sp.Popen([REX, 'server', 'run', '--config', str(config), '--listen', sock,
+                           '--restore=false', '--state-dir', str(root / 'server')], env=env,
+                          stdout=sp.DEVNULL, stderr=sp.DEVNULL) as server:
+                try:
+                    for _ in range(150):
+                        if (root / 'rex.sock').exists():
+                            break
+                        time.sleep(.04)
+                    initial = json.loads(run_rex('new', 'remote', '-c', str(remote_repo), '--json').stdout)
+                    sid = initial['session_id']
+                    block = initial['initial_windows'][0]['block_ids'][0]
+                    (mac_home / 'block').write_text(block)
+                    for _ in range(100):
+                        proc = json.loads(run_rex('block', 'call', '-b', block, 'process').stdout)
+                        if proc.get('foreground', {}).get('cwd'):
+                            break
+                        time.sleep(.04)
+
+                    # Create a remote worktree as a dedicated session with nvim + Pi.
+                    (mac_home / 'selection').write_text('new')
+                    (mac_home / 'layout').write_text('session-pi')
+                    res = run_rex('do', '-s', sid, 'wt', '--json', check=False)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    created = json.loads(res.stdout)
+                    self.assertNotEqual(created['session_id'], sid)
+                    self.assertTrue(remote_tree.is_dir())
+                    self.assertTrue((remote_home / 'state/wt-rex').exists())
+                    self.assertFalse((mac_home / 'state/wt-rex').exists())
+
+                    # Reattach that remote checkout as a tab in the focused remote session.
+                    (mac_home / 'selection').write_text(str(remote_tree))
+                    (mac_home / 'layout').write_text('tab')
+                    tab_res = run_rex('do', '-s', sid, 'wt', '--json', check=False)
+                    self.assertEqual(tab_res.returncode, 0, tab_res.stderr)
+                    tab = json.loads(tab_res.stdout)
+                    self.assertEqual(tab['session_id'], sid)
+                    self.assertIn('window_id', tab)
+
+                    # Timeout, truncation, and invalid JSON fail cleanly.
+                    for fault, expected in [('timeout', 'timed out'), ('truncated', 'truncated'), ('bad_json', 'JSON')]:
+                        (mac_home / 'fault').write_text(fault)
+                        err_res = run_rex('do', '-s', sid, 'wt', '--json', check=False)
+                        self.assertNotEqual(err_res.returncode, 0)
+                        self.assertIn(expected, err_res.stderr)
+                    (mac_home / 'fault').unlink()
+
+                    # Remote session without rex.exec.session fails cleanly instead of falling back locally.
+                    (mac_home / 'disable_exec_session').write_text('1')
+                    no_api = run_rex('do', '-s', sid, 'wt', '--json', check=False)
+                    self.assertNotEqual(no_api.returncode, 0)
+                    self.assertIn('rex.exec.session', no_api.stderr)
+                finally:
+                    server.terminate()
+                    server.wait(timeout=10)
