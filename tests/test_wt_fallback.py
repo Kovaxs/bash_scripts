@@ -156,6 +156,43 @@ print(json.dumps({"endpoint": "unix:///tmp/rex.sock"}))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), [str(self.repo)])
 
+    def test_rex_bin_dir_resolves_rex_off_path(self):
+        rex_bin_dir = self.home / "custom-rex-bin"
+        rex_bin_dir.mkdir()
+        rex_bin = rex_bin_dir / "rex"
+        rex_bin.write_text('''#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["REX_LOG"], "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if "whoami" in sys.argv:
+    print(json.dumps({"endpoint": "unix:///tmp/rex.sock"}))
+elif "session.list" in sys.argv:
+    print(json.dumps({"sessions": []}))
+elif "session.create" in sys.argv:
+    print(json.dumps({"session_id": "session:bin-dir", "initial_windows": [{"window_id": "win:1", "block_ids": ["blk:1"]}]}))
+''')
+        rex_bin.chmod(0o755)
+        result = self.run_wt(
+            "--picker-open", str(self.repo), "--session", "--reattach",
+            REX_BIN_DIR=str(rex_bin_dir),
+            XDG_STATE_HOME=str(self.home / "state"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"session_id": "session:bin-dir"})
+        self.assertTrue(self.rex_log.exists())
+
+        # Auto backend detection in lib/rex-detect.bash also discovers rex via REX_BIN_DIR.
+        self.rex_log.unlink()
+        auto_res = self.run_wt(
+            "--session", "--reattach", self.repo.name,
+            REX_BIN_DIR=str(rex_bin_dir),
+            XDG_STATE_HOME=str(self.home / "state"),
+        )
+        # Dispatched to wt-rex (not tmux) because rex_server_available found REX_BIN_DIR/rex.
+        self.assertFalse(self.tmux_log.exists())
+        self.assertTrue(self.rex_log.exists())
+        self.assertNotEqual(auto_res.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

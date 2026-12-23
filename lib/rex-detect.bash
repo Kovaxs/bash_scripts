@@ -6,6 +6,10 @@ find_rex() {
         printf '%s\n' "$exe"
         return 0
     fi
+    if [[ -n ${REX_BIN_DIR:-} && -x "$REX_BIN_DIR/rex" ]]; then
+        printf '%s\n' "$REX_BIN_DIR/rex"
+        return 0
+    fi
     if [[ $(uname -s) == Darwin ]]; then
         local candidate
         for candidate in \
