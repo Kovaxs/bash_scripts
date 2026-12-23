@@ -72,7 +72,8 @@ repository. Select a registered checkout (including the primary or an
 externally located worktree), or choose **New worktree…** and enter its name.
 Then choose **Tab** in the current session or a dedicated **Session**, each
 with shell or nvim + Pi. An existing target of the chosen kind is reused
-without changing its layout. Esc cancels; deletion is CLI-only.
+without changing its layout. Esc cancels; remove worktrees with Lazygit or
+`git worktree remove`.
 
 `./setup.sh` links `bin/wt` as `~/.local/bin/wt` (keeping the repository layout
 so it can find `lib/wt-rex`, `lib/wt-tmux`, and `lib/wt-pi.py`). At runtime,
@@ -88,12 +89,11 @@ fzf.
     wt --session --reattach feat-ui
     wt --window --reattach              # fzf: every existing checkout
     wt --session build -- make test     # command argv, not shell text
-    wt --close feat-ui
 
 New worktrees are created under `~/wt_worktrees/<repo>/<workspace>` (creating
 `~/wt_worktrees` automatically if it does not exist yet). Existing worktrees
 created in the legacy `<repo>.worktrees/<workspace>` location remain accessible
-to `--reattach` and `--close`.
+to `--reattach`.
 
 `--window` is scoped to the invoking Rex session; `--session` manages a
 dedicated session. From the CLI, switching apps/sessions uses `session.select`
@@ -105,8 +105,6 @@ New tabs use a stable `ωτ:NAME` label, not a cwd-based title.
 
 Associations in `${XDG_STATE_HOME:-~/.local/state}/wt-rex/` use the local
 server endpoint, checkout path and Rex IDs, never a label or pane cwd.
-Reattach doesn't rerun commands. Close displays Git status and target,
-requires the exact name, leaves dirty worktrees open, and refuses ambiguous
-targets, the invoking target, and targets with additional panes or tabs.
-Branches are retained. If a target is ambiguous, close an extra tab/session
-manually before retrying. Closing a tab in Rex never deletes a Git worktree.
+Reattach doesn't rerun commands. If a target is ambiguous, close an extra
+tab/session manually before retrying. Closing a tab in Rex never deletes a
+Git worktree; remove worktrees with Lazygit or `git worktree remove`.

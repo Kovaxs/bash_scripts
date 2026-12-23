@@ -4,13 +4,11 @@
   wt --session NAME [--from REV] [--pi] [-- COMMAND [ARG...]]
   wt --window  NAME [--from REV] [--pi] [-- COMMAND [ARG...]]
   wt --session|--window --reattach [NAME] [--pi] [-- COMMAND [ARG...]]
-  wt --close NAME
 
 Create a checkout in ~/wt_worktrees/<repo>/NAME, or reopen a registered checkout
 with --reattach (omit NAME for fzf). New branches start from the current HEAD
 unless --from REV is given. --window uses the calling Rex session.
 --pi opens nvim and a named Pi side by side. Reuse never reruns a command.
---close requires the exact name, keeps branches, and never forces Git removal.
 Ctrl-J then t opens the native picker when the rex/wt.lua action is installed.
 Set WT_BACKEND=tmux or WT_BACKEND=rex to override automatic backend selection.
 """
@@ -106,10 +104,8 @@ class Repo:
 
 def parse(args):
     mode, *args = args
-    if mode == '--close' and len(args) == 1:
-        return mode, args[0], None, False, False, []
     if mode not in ('--window', '--session'):
-        raise Usage('expected --window, --session, or --close NAME')
+        raise Usage('expected --window or --session')
     name = base = None
     reuse = pi = False
     command = []
@@ -240,21 +236,20 @@ class Targets:
         # location rather than treating its original session as its identity.
         if not self.records:
             return []
-        sessions, windows = {}, {}
+        sessions, windows = set(), {}
         for s in self.rex.api('session.list')['sessions']:
             sid = s['session_id']
+            sessions.add(sid)
             view = self.rex.api('session.view', session_id=sid)
-            sessions[sid] = view.get('windows') or []
-            for w in sessions[sid]:
-                windows[w['window_id']] = (sid, w)
+            for w in view.get('windows') or []:
+                windows[w['window_id']] = sid
         live = []
         for r in self.records:
             sid, wid = r['session'], r['window']
-            if r['kind'] == '--session' and sid in sessions and (wid not in windows or windows[wid][0] == sid):
-                live.append((r, {'session_id': sid}, sessions[sid]))
+            if r['kind'] == '--session' and sid in sessions and (wid not in windows or windows[wid] == sid):
+                live.append((r, {'session_id': sid}))
             elif wid in windows:
-                sid, w = windows[wid]
-                live.append((r, {'session_id': sid, 'window_id': wid}, [w]))
+                live.append((r, {'session_id': windows[wid], 'window_id': wid}))
         return live
 
     def new(self, mode, path, repo, panes):
@@ -266,7 +261,7 @@ class Targets:
             label = re.sub(r'[.:]', '_', workspace_label(repo, path))
             s = self.rex.api('session.create', label=label, initial_windows=[args])
             sid, w = s['session_id'], s['initial_windows'][0]
-        self.records.append({'kind': mode, 'session': sid, 'window': w['window_id'], 'blocks': w['block_ids']})
+        self.records.append({'kind': mode, 'session': sid, 'window': w['window_id']})
         self.save()
         return {'session_id': sid, **({'window_id': w['window_id']} if mode == '--window' else {})}
 
@@ -275,37 +270,6 @@ def one(matches):
     if len(matches) > 1:
         raise Error('ambiguous Rex targets; close the extra target manually and retry')
     return matches[0] if matches else None
-
-
-def close(repo, rex, targets, path):
-    def checked_target():
-        match = one(targets.live())
-        if not match:
-            return None
-        record, target, windows = match
-        blocks = {b['block_id'] for w in windows for layer in w['layers'] for b in layer['blocks']}
-        if 'window_id' not in target:
-            # Destroying a session also kills detached blocks absent from its window layouts.
-            blocks.update(b['block_id'] for b in rex.api('session.list_blocks', **target).get('blocks', []))
-        if {w['window_id'] for w in windows} != {record['window']} or not blocks.issubset(record['blocks']):
-            raise Error('target layout contains unrelated work; close the Rex target manually first')
-        if target['session_id'] == rex.here and ('window_id' not in target or target['window_id'] == rex.me.get('window_id')):
-            raise Error('run --close from outside the Rex target being closed')
-        return target
-    target = checked_target()
-    print(f'Close workspace: {path}\n{repo.git("-C", path, "status", "--short", "--branch")}\nRex target: {target or "none"}')
-    if input(f'Branches will be kept. Type {path.name!r} to confirm: ') != path.name:
-        raise Error('confirmation did not match; nothing removed')
-    if checked_target() != target:
-        raise Error('Rex target changed; nothing removed')
-    repo.git('worktree', 'remove', '--', path)  # No --force; only close after successful Git removal.
-    if target:
-        if checked_target() != target:
-            raise Error('worktree removed but Rex target changed; left open')
-        rex.api('session.close_window' if 'window_id' in target else 'session.destroy', **target)
-    targets.records.clear()
-    targets.save()
-    print(f'Closed workspace {path.name}.')
 
 
 def main(args):
@@ -333,8 +297,8 @@ def main(args):
             raise Usage('a picked checkout requires --reattach')
         path = existing
     elif name:
-        resolved_name = name if mode == '--close' else re.sub(r'[/.:]', '_', name)
-        path = repo.resolve(resolved_name) if (reuse or mode == '--close') else repo.directory(resolved_name)
+        resolved_name = re.sub(r'[/.:]', '_', name)
+        path = repo.resolve(resolved_name) if reuse else repo.directory(resolved_name)
     else:
         choices = b''.join(os.fsencode(p) + b'\0' for p in repo.paths if p.is_dir())
         p = sp.run(['fzf', '--read0', '--print0', '--prompt=Worktree> '], input=choices, stdout=sp.PIPE)
@@ -343,15 +307,12 @@ def main(args):
         if p.returncode:
             raise Error('worktree picker failed')
         path = Path(os.fsdecode(p.stdout.rstrip(b'\0')))
-    if reuse or mode == '--close':
+    if reuse:
         repo.check(path)
     rex = Rex()
     if mode == '--window' and not rex.here:
         raise Error('--window requires a valid calling Rex block')
     with Targets(rex, path) as targets:
-        if mode == '--close':
-            close(repo, rex, targets, path)
-            return
         live = targets.live()
         if not reuse and live:
             raise Error('workspace already has a Rex target; use --reattach')

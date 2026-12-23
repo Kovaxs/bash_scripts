@@ -131,14 +131,6 @@ sys.stdout.buffer.write(pick + b"\\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(c[0] == "switch-client" for c in self.calls()))
 
-    def test_close_only_matching_window_by_id(self):
-        self.commit_file(self.workspace, "work.txt", "keep this")
-        windows = f"@1 elsewhere:/some/other/feat-ui\n@2 dev:{self.workspace}"
-        blocked = self.run_wt("--close", "feat-ui", TEST_WINDOWS=windows, TEST_CURRENT="dev:@2")
-        self.assertIn("from outside", blocked.stderr)
-        self.assert_ok(self.run_wt("--close", "feat-ui", stdin="feat-ui\n", TEST_WINDOWS=windows))
-        self.assertIn(["kill-window", "-t", "@2"], self.calls())
-
     def test_session_switches_to_existing(self):
         self.assert_ok(self.wt("--session", "--reattach", "feat-ui", TEST_SESSION_EXISTS="1"))
         self.assertIn(["switch-client", "-t", "test repo_feat-ui"], self.calls())
@@ -380,16 +372,14 @@ sys.stdout.buffer.write(pick + b"\\n")
             self.assertIn("base revision not found: HEAD", res.stderr)
             self.assertFalse((self.workspace.parent / args[1]).exists())
 
-    def test_close_confirmation_dirty_refusal_and_branch_reuse(self):
-        def close(answer):
-            return self.run_wt("--close", "feat-ui", stdin=answer + "\n", TEST_SESSION_EXISTS="1")
-        self.assertNotEqual(close("no").returncode, 0)
-        self.assertNotEqual(close("feat-ui").returncode, 0)
-        self.assertTrue((self.workspace / "work.txt").exists())
-        self.assertFalse(any(c[0].startswith("kill-") for c in self.calls()))
+    def test_close_flag_is_rejected(self):
+        result = self.wt("--close", "feat-ui")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_branch_reuse_after_git_worktree_remove(self):
         tip = self.commit_file(self.workspace, "work.txt", "keep this")
-        self.assert_ok(close("feat-ui"))
-        self.assertIn(["kill-session", "-t", "=test repo_feat-ui"], self.calls())
+        self.git("worktree", "remove", "--", str(self.workspace))
         self.assertFalse(self.workspace.exists())
         self.assertEqual(self.git("rev-parse", "feat-ui").stdout, tip)
         self.assert_ok(self.run_wt("--window", "feat-ui"))
@@ -410,16 +400,12 @@ sys.stdout.buffer.write(pick + b"\\n")
         home_link = self.repo.parent / "home-link"
         home_link.symlink_to(fresh_home)
         self.assert_ok(self.run_wt("--window", "--reattach", "brand-new", HOME=str(home_link)))
-        self.assert_ok(self.run_wt("--close", "brand-new", stdin="brand-new\n", HOME=str(home_link)))
-        self.assertFalse(expected.exists())
 
-        # Legacy <repo>.worktrees/<name> can still be reattached and closed.
+        # Legacy <repo>.worktrees/<name> can still be reattached.
         legacy = self.repo.with_name("test repo.worktrees") / "legacy-ui"
         self.git("worktree", "add", "-b", "legacy-ui", str(legacy))
         self.assert_ok(self.run_wt("--window", "--reattach", "legacy-ui"))
         self.assert_window_created("legacy-ui", legacy)
-        self.assert_ok(self.run_wt("--close", "legacy-ui", stdin="legacy-ui\n"))
-        self.assertFalse(legacy.exists())
 
         # Ambiguity between ~/wt_worktrees and legacy location is refused.
         dup_legacy = self.repo.with_name("test repo.worktrees") / "feat-ui"

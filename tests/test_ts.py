@@ -71,6 +71,9 @@ class DirectorySessionTests(unittest.TestCase):
         result = self.cli("ts", "--session", "feat")
         self.assertEqual(result.returncode, 2)
         self.assertIn("wt --session", result.stderr)
+        closed = self.cli("ts", "--close", "feat")
+        self.assertEqual(closed.returncode, 2)
+        self.assertNotIn("wt --close", closed.stderr)
         self.assertEqual(self.cli("wt", str(self.project)).returncode, 2)
         help_result = self.cli("wt", "--help")
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
@@ -230,8 +233,11 @@ class TsRexTests(unittest.TestCase):
                     recreated = json.loads(ts("--picker-open", str(project)).stdout)["session_id"]
                     self.assertNotEqual(recreated, first)
 
-                    # Worktree flags redirect to wt; --help works.
+                    # Worktree flags redirect to wt; --close is rejected without suggesting wt --close; --help works.
                     self.assertEqual(ts("--session", "feat").returncode, 2)
+                    closed = ts("--close", "feat")
+                    self.assertEqual(closed.returncode, 2)
+                    self.assertNotIn("wt --close", closed.stderr)
                     self.assertEqual(ts("--help").returncode, 0)
                 finally:
                     server.terminate()

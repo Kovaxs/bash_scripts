@@ -167,7 +167,7 @@ def main(args):
         session_id = open_project(rex, root)
         print(json.dumps({'session_id': session_id}))
         return
-    if args and args[0] in ('--session', '--window', '--close'):
+    if args and args[0] in ('--session', '--window'):
         raise Usage(f'worktree commands moved to wt; use wt {args[0]}')
     if args and args[0].startswith('--'):
         raise Usage('see ts --help')
