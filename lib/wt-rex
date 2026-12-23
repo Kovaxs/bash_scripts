@@ -6,7 +6,7 @@
   wt --session|--window --reattach [NAME] [--pi] [-- COMMAND [ARG...]]
   wt --close NAME
 
-Create a checkout in <primary>.worktrees/NAME, or reopen a registered checkout
+Create a checkout in ~/wt_worktrees/<repo>/NAME, or reopen a registered checkout
 with --reattach (omit NAME for fzf). New branches start from the current HEAD
 unless --from REV is given. --window uses the calling Rex session.
 --pi opens nvim and a named Pi side by side. Reuse never reruns a command.
@@ -55,7 +55,18 @@ class Repo:
     def directory(self, name):
         if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]*', name):
             raise Error(f'invalid workspace name: {name!r}')
+        return (Path.home() / 'wt_worktrees' / self.root.name / name).resolve()
+
+    def legacy_directory(self, name):
         return self.root.with_name(self.root.name + '.worktrees') / name
+
+    def resolve(self, name):
+        primary = self.directory(name)
+        legacy = self.legacy_directory(name)
+        matches = [p for p in (primary, legacy) if p in self.paths]
+        if len(matches) > 1:
+            raise Error(f'ambiguous worktree {name!r}: found at {primary} and {legacy}')
+        return matches[0] if matches else primary
 
     def check(self, path):
         if path not in self.paths or not path.is_dir():
@@ -75,6 +86,7 @@ class Repo:
         if self.exists('refs/heads/' + name):
             if base and base != name:
                 raise Error(f'branch {name} already exists; omit --from to use it')
+            path.parent.mkdir(parents=True, exist_ok=True)
             self.git('worktree', 'add', '--', path, name)
             return
         candidates = ('HEAD',) if not base or base == 'HEAD' else (base, 'refs/remotes/origin/' + base)
@@ -88,6 +100,7 @@ class Repo:
                 continue
         else:
             raise Error(f'base revision not found: {base or "HEAD"}')
+        path.parent.mkdir(parents=True, exist_ok=True)
         self.git('worktree', 'add', '-b', name, '--', path, commit)
 
 
@@ -320,7 +333,8 @@ def main(args):
             raise Usage('a picked checkout requires --reattach')
         path = existing
     elif name:
-        path = repo.directory(name if mode == '--close' else re.sub(r'[/.:]', '_', name))
+        resolved_name = name if mode == '--close' else re.sub(r'[/.:]', '_', name)
+        path = repo.resolve(resolved_name) if (reuse or mode == '--close') else repo.directory(resolved_name)
     else:
         choices = b''.join(os.fsencode(p) + b'\0' for p in repo.paths if p.is_dir())
         p = sp.run(['fzf', '--read0', '--print0', '--prompt=Worktree> '], input=choices, stdout=sp.PIPE)

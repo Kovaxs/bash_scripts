@@ -90,6 +90,11 @@ fzf.
     wt --session build -- make test     # command argv, not shell text
     wt --close feat-ui
 
+New worktrees are created under `~/wt_worktrees/<repo>/<workspace>` (creating
+`~/wt_worktrees` automatically if it does not exist yet). Existing worktrees
+created in the legacy `<repo>.worktrees/<workspace>` location remain accessible
+to `--reattach` and `--close`.
+
 `--window` is scoped to the invoking Rex session; `--session` manages a
 dedicated session. From the CLI, switching apps/sessions uses `session.select`
 and may need Remote Control enabled on the Mac client. Set `REX_CLIENT` to

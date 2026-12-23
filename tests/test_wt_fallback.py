@@ -99,7 +99,7 @@ if args[0] == "has-session":
     def test_linux_without_rex_falls_back_to_tmux(self):
         result = self.run_wt("--session", "feat-linux")
         self.assertEqual(result.returncode, 0, result.stderr)
-        expected = self.repo.with_name("project.worktrees") / "feat-linux"
+        expected = self.home / "wt_worktrees" / "project" / "feat-linux"
         self.assertTrue(expected.is_dir())
         self.assertIn(["new-session", "-ds", "project_feat-linux", "-c", str(expected)], self.tmux_calls())
         self.assertIn(["attach-session", "-t", "project_feat-linux"], self.tmux_calls())
@@ -114,14 +114,14 @@ if args[0] == "has-session":
         self.install_fake_rex("#!/bin/sh\nexit 4\n")
         result = self.run_wt("--session", "feat-fallback")
         self.assertEqual(result.returncode, 0, result.stderr)
-        expected = self.repo.with_name("project.worktrees") / "feat-fallback"
+        expected = self.home / "wt_worktrees" / "project" / "feat-fallback"
         self.assertIn(["new-session", "-ds", "project_feat-fallback", "-c", str(expected)], self.tmux_calls())
 
     def test_rex_returning_non_unix_endpoint_falls_back_to_tmux(self):
         self.install_fake_rex('#!/bin/sh\nprintf \'{"endpoint":"tcp://127.0.0.1:9999"}\\n\'\n')
         result = self.run_wt("--session", "feat-remote")
         self.assertEqual(result.returncode, 0, result.stderr)
-        expected = self.repo.with_name("project.worktrees") / "feat-remote"
+        expected = self.home / "wt_worktrees" / "project" / "feat-remote"
         self.assertIn(["new-session", "-ds", "project_feat-remote", "-c", str(expected)], self.tmux_calls())
 
     def test_inside_tmux_prefers_tmux_even_when_rex_is_available(self):
