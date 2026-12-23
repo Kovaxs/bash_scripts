@@ -44,6 +44,27 @@ directly without that setup.
 `python3 -m unittest discover -s tests -p test_rxs.py` exercises the action on
 a disposable Rex server, substituting only the picker response and UI dispatch.
 
+## Remote Sessions
+
+Both `rex/rxs.lua` (**Ctrl-J, p**) and `rex/wt.lua` (**Ctrl-J, t**) use
+`rex.exec.session(...)` (Rex 1.0.2+) to run `~/.local/bin/ts` and
+`~/.local/bin/wt` on whichever host owns the focused session — macOS for local
+sessions and Linux for remote sessions:
+
+- **Ctrl-J, p** lists `~/workspace` on the focused session's machine and opens
+  or reuses the project's session on that machine.
+- **Ctrl-J, t** runs `~/.local/bin/wt` in the focused terminal's directory on
+  that machine, managing worktrees and Rex tabs/sessions there.
+- Focus switching is queued directly on the invoking Mac app via
+  `rex.client.queue("session.select", ...)`, so no Remote Control setting is
+  needed on the Mac app.
+
+To enable this, run `./setup.sh` on your Mac (then `rex config check && rex
+config reload`) and `./setup.sh` on each remote Linux host so `~/.local/bin/ts`
+and `~/.local/bin/wt` are installed there. Local sessions on Rex versions older
+than 1.0.2 (or invocations with no active session) continue to fall back to
+`rex.exec(...)`.
+
 ## wt — Git worktrees in Rex
 
 **Ctrl-J, then t** opens **wt: Worktrees…** for the focused terminal's Git
