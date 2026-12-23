@@ -12,7 +12,6 @@ USAGE
   wt --window  <workspace> [--from <revision>] [--pi] [--] [<command> [args...]]
   wt --session --reattach [workspace] [--pi] [--] [<command> [args...]]
   wt --window  --reattach [workspace] [--pi] [--] [<command> [args...]]
-  wt --close   <workspace>
   wt --help
 
 BACKEND
@@ -56,16 +55,12 @@ COMMANDS
              command is not run again. Normal tmux pane-exit behavior applies
              when the command finishes. Use sh -lc for shell expressions.
 
-  --close    Show status and tmux target, ask for the exact workspace name,
-             then remove the worktree without --force and close its tmux target.
-             Local and remote branches are kept.
-
 EXAMPLES
   wt --session feat-ui --from main --pi
   wt --window --reattach feat-ui -- ls -la
-  wt --close feat-ui
 
   git worktree list             List workspaces and their checked-out branches
+  git worktree remove <path>    Remove a worktree (or delete it from Lazygit)
 EOF
 }
 
@@ -356,82 +351,12 @@ session_matches() {
     [[ $(tmux display-message -p -t "=$1:" '#{session_path}') == "$2" ]]
 }
 
-close_workspace() {
-    local workspace=${2:-}
-    [[ $# -eq 2 && -n $workspace ]] || usage_error "--close requires exactly one workspace name"
-    require_repo
-    require_workspace "$workspace"
-
-    local directory=$workspace_path
-
-    printf 'Close workspace: %s\n' "$workspace"
-    printf 'Path:            %s\n\n' "$directory"
-    printf 'Workspace status:\n'
-    git -C "$directory" status --short --branch || die "could not read workspace status"
-
-    local -a targets=()
-    local session session_target='' target=''
-    session=$(session_name "$workspace")
-    if command -v tmux > /dev/null; then
-        if tmux has-session -t "=$session" 2>/dev/null && session_matches "$session" "$directory"; then
-            session_target=$session
-            targets=("session:$session")
-        fi
-
-        local id record
-        while IFS=' ' read -r id record; do
-            [[ ${record#*:} == "$directory" ]] || continue
-            [[ ${record%%:*} == "$session_target" ]] && continue
-            targets+=("window:$id")
-        done < <(tmux list-windows -a -F '#{window_id} #{session_name}:#{@wt_root}' 2>/dev/null)
-    fi
-
-    if [[ ${#targets[@]} -gt 1 ]]; then
-        printf '\nAmbiguous tmux targets:\n' >&2
-        printf '  %s\n' "${targets[@]}" >&2
-        die "close the extra tmux target manually, then retry"
-    fi
-
-    if [[ ${#targets[@]} -eq 1 ]]; then
-        printf '\ntmux target: %s\n' "${targets[0]}"
-        target=${targets[0]}
-        if [[ -n ${TMUX:-} ]]; then
-            local current
-            current=$(tmux display-message -p '#{session_name}:#{window_id}')
-            if [[ $target == "session:${current%%:*}" || $target == "window:${current#*:}" ]]; then
-                die "run --close from outside the tmux session/window being closed"
-            fi
-        fi
-    else
-        printf '\ntmux target: none found\n'
-    fi
-
-    printf '\nThis will remove the Git worktree. Local and remote branches will be kept.\n'
-    printf "Type '%s' to confirm: " "$workspace"
-    local confirmation
-    IFS= read -r confirmation || die "confirmation failed; nothing was closed"
-    [[ $confirmation == "$workspace" ]] || die "confirmation did not match; nothing was closed"
-
-    git -C "$repo_root" worktree remove -- "$directory" || die "worktree not removed; tmux target was left open"
-
-    if [[ $target == session:* ]]; then
-        tmux kill-session -t "=$session" || die "could not kill tmux session: $session"
-    elif [[ $target == window:* ]]; then
-        tmux kill-window -t "${target#window:}" || die "could not kill tmux window: ${target#window:}"
-    fi
-
-    printf 'Closed workspace %s.\n' "$workspace"
-}
-
 case ${1:-} in
     --help|-h)
         usage
         ;;
     --session|--window)
         create_workspace "$@"
-        ;;
-    --close)
-        close_workspace "$@"
         ;;
     '')
         usage_error "expected a worktree command"

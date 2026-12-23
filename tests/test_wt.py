@@ -103,7 +103,7 @@ require('wt')
     def windows(self, session=None):
         return self.rex('session', 'inspect', session or self.sid, '--json')['windows']
 
-    def test_tab_create_reattach_close(self):
+    def test_tab_create_and_reattach(self):
         self.git('branch', 'base')
         self.git('commit', '--allow-empty', '-m', 'advanced')
         # A long-lived command with a literal shell metacharacter and a space.
@@ -120,18 +120,6 @@ require('wt')
         self.ok(REX, '-S', self.sock, 'window', 'rename', window['window_id'], 'renamed')
         self.ok(WT, '--window', '--reattach', 'feature', 'false', cwd=self.tree)
         self.assertEqual(len(self.windows()), 2)
-        self.assertNotEqual(self.run_cmd(WT, '--close', 'feature', input='wrong\n').returncode, 0)
-        (self.tree / 'dirty').touch()
-        self.assertNotEqual(self.run_cmd(WT, '--close', 'feature', input='feature\n').returncode, 0)
-        self.assertEqual(len(self.windows()), 2)
-        (self.tree / 'dirty').unlink()
-        self.env['REX_BLOCK'] = window['focused_block_id']
-        self.assertIn('outside', self.run_cmd(WT, '--close', 'feature', input='feature\n').stderr)
-        self.env['REX_BLOCK'] = self.block
-        self.ok(WT, '--close', 'feature', input='feature\n')
-        self.assertFalse(self.tree.exists())
-        self.assertEqual(len(self.windows()), 1)
-        self.git('rev-parse', 'feature')
 
     def test_native_picker_and_session_layout(self):
         def action():
@@ -156,26 +144,26 @@ require('wt')
         self.assertEqual(self.windows()[-1]['label'], 'ωτ:feature')
         (self.home / 'layout').write_text('session')
         self.assertEqual(action(), target)
-        self.ok(REX, '-S', self.sock, 'window', 'close', '-s', self.sid, tab['window_id'])
-        self.rex('window', 'new', '-s', target['session_id'], 'unrelated', '--json')
-        self.assertIn('unrelated work', self.run_cmd(WT, '--close', 'feature', input='feature\n').stderr)
-        self.assertTrue(self.tree.exists())
 
-    def test_moved_window_ambiguity_and_session_close(self):
+    def test_moved_window_ambiguity_and_recreate(self):
         first = json.loads(self.ok(WT, '--picker-open', '', '--window', 'feature'))
         other = self.rex('new', 'other', '--json')['session_id']
         self.rex('api', 'call', 'session.transfer_window', json.dumps({**first, 'to_session_id': other}))
         self.env['REX_BLOCK'] = self.windows(other)[0]['focused_block_id']
         moved = json.loads(self.ok(WT, '--picker-open', self.tree, '--window', '--reattach'))
-        self.env['REX_BLOCK'] = self.block
         self.assertEqual(moved, {**first, 'session_id': other})
-        second = json.loads(self.ok(WT, '--picker-open', '', '--session', '--reattach', 'feature'))
-        self.assertIn('ambiguous', self.run_cmd(WT, '--close', 'feature', input='feature\n').stderr)
+        self.env['REX_BLOCK'] = self.block
+        second = json.loads(self.ok(WT, '--picker-open', self.tree, '--window', '--reattach'))
+        self.rex('api', 'call', 'session.transfer_window', json.dumps({**second, 'to_session_id': other}))
+        self.env['REX_BLOCK'] = self.windows(other)[0]['focused_block_id']
+        self.assertIn('ambiguous', self.run_cmd(WT, '--picker-open', self.tree, '--window', '--reattach').stderr)
+        self.env['REX_BLOCK'] = self.block
         self.ok(REX, '-S', self.sock, 'window', 'close', '-s', other, first['window_id'])
-        self.ok(WT, '--close', 'feature', input='feature\n')
-        self.assertNotIn(second['session_id'], [s['session_id'] for s in self.rex('ls', '--json')['sessions']])
+        self.ok(REX, '-S', self.sock, 'window', 'close', '-s', other, second['window_id'])
+        self.git('worktree', 'remove', '--', str(self.tree))
+        self.assertFalse(self.tree.exists())
         self.assertEqual(len(self.windows(other)), 1)
-        self.ok(WT, '--window', 'feature')  # branch retained and reusable
+        self.ok(WT, '--window', 'feature')  # branch retained and reusable after git worktree remove
 
     def test_validation_and_external_worktree(self):
         external = self.home / 'external.checkout:alt'
@@ -186,6 +174,7 @@ require('wt')
         session = json.loads(self.ok(WT, '--picker-open', external, '--session', '--reattach'))
         self.assertEqual(self.rex('session', 'inspect', session['session_id'], '--json')['label'],
                          'my repo|external_checkout_alt')
+        self.assertEqual(self.run_cmd(WT, '--close', 'feature').returncode, 2)
         for args in [('--window', 'feature', '--from', 'missing'), ('--window', '--reattach', 'feature'),
                      ('--window', '--reattach', '--from', 'main'), ('--window', 'feature', '--pi', 'cmd')]:
             self.assertNotEqual(self.run_cmd(WT, *args).returncode, 0)
@@ -248,13 +237,11 @@ require('wt')
         self.assertTrue(wt_root.is_dir())
         self.assertTrue(fresh.is_dir())
 
-        # Existing legacy worktree at <repo>.worktrees/<name> can be reattached and closed.
+        # Existing legacy worktree at <repo>.worktrees/<name> can be reattached.
         legacy = self.repo.with_name('my repo.worktrees') / 'legacy-feat'
         self.git('worktree', 'add', '-b', 'legacy-feat', str(legacy))
         self.ok(WT, '--window', '--reattach', 'legacy-feat')
         self.assertEqual(self.windows()[-1]['label'], 'ωτ:legacy-feat')
-        self.ok(WT, '--close', 'legacy-feat', input='legacy-feat\n')
-        self.assertFalse(legacy.exists())
 
         # Ambiguity between ~/wt_worktrees and legacy location is refused.
         dup_legacy = self.repo.with_name('my repo.worktrees') / 'fresh'

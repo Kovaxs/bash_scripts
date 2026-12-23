@@ -16,7 +16,7 @@ EOF
 
 case ${1:-} in
     --help|-h) usage; exit 0 ;;
-    --session|--window|--close)
+    --session|--window)
         printf 'ts: worktree commands moved to wt; use wt %s\n' "$1" >&2
         exit 2
         ;;
