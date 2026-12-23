@@ -119,6 +119,30 @@ print(json.dumps({{"endpoint": "unix:///tmp/rex.sock"}}))
         self.assertEqual(picker.returncode, 0, picker.stderr)
         self.assertEqual(json.loads(picker.stdout), [str(self.project)])
 
+        # REX_BIN_DIR resolves rex even when rex is not on PATH.
+        rex_bin_dir = self.home / "custom-rex-bin"
+        rex_bin_dir.mkdir()
+        (rex_bin_dir / "rex").write_text(f'''#!/usr/bin/env python3
+import json, sys
+with open({str(rex_log)!r}, "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if "whoami" in sys.argv:
+    print(json.dumps({{"endpoint": "unix:///tmp/rex.sock"}}))
+elif "session.list" in sys.argv:
+    print(json.dumps({{"sessions": []}}))
+elif "session.create" in sys.argv:
+    print(json.dumps({{"session_id": "session:from-rex-bin-dir"}}))
+''')
+        (rex_bin_dir / "rex").chmod(0o755)
+        via_bin_dir = self.cli(
+            "ts", "--picker-open", str(self.project),
+            REX_BIN_DIR=str(rex_bin_dir),
+            XDG_STATE_HOME=str(self.home / "state"),
+        )
+        self.assertEqual(via_bin_dir.returncode, 0, via_bin_dir.stderr)
+        self.assertEqual(json.loads(via_bin_dir.stdout), {"session_id": "session:from-rex-bin-dir"})
+        self.assertTrue(rex_log.exists())
+
 
 @unittest.skipUnless(Path(REX).is_file(), "requires Rex")
 class TsRexTests(unittest.TestCase):

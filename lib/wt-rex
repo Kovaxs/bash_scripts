@@ -127,6 +127,11 @@ def find_rex():
     exe = shutil.which('rex')
     if exe:
         return exe
+    bin_dir = os.getenv('REX_BIN_DIR')
+    if bin_dir:
+        candidate = Path(bin_dir) / 'rex'
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
     if sys.platform == 'darwin':
         candidates = (
             Path.home() / 'Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex',
