@@ -4,7 +4,7 @@
   ts [directory]
 
 With no directory, choose an immediate subdirectory of ~/workspace using fzf.
-Ctrl-J then p opens the native Rex picker when rex/rxs.lua is installed.
+Ctrl-J then p opens the native Rex picker when rxs.lua is installed.
 Set TS_BACKEND=tmux or TS_BACKEND=rex to override automatic backend selection.
 For Git worktrees, see wt --help.
 """

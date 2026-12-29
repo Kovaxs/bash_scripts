@@ -89,7 +89,7 @@ if args[0] == "has-session":
         expected_targets = {
             "pfzf": ROOT / "tools" / "pfzf" / "pfzf",
             "spi": ROOT / "tools" / "spi" / "spi",
-            "ts": ROOT / "bin" / "ts",
+            "ts": ROOT / "tools" / "ts" / "ts",
             "wt": ROOT / "bin" / "wt",
         }
         for name, target in expected_targets.items():
@@ -139,14 +139,14 @@ if args[0] == "has-session":
         wt_link = self.home / ".local" / "bin" / "wt"
         ts_link = self.home / ".local" / "bin" / "ts"
         self.assertEqual(wt_link.resolve(), (ROOT / "lib" / "wt-tmux").resolve())
-        self.assertEqual(ts_link.resolve(), (ROOT / "lib" / "ts-tmux").resolve())
+        self.assertEqual(ts_link.resolve(), (ROOT / "tools" / "ts" / "backends" / "tmux").resolve())
         self.assertFalse((self.home / ".config" / "rex").exists())
 
-        # Switching back to --auto restores bin/wt and bin/ts.
+        # Switching back to --auto restores wt and ts dispatchers.
         auto_result = self.run_setup("--auto")
         self.assertEqual(auto_result.returncode, 0, auto_result.stderr)
         self.assertEqual(wt_link.resolve(), (ROOT / "bin" / "wt").resolve())
-        self.assertEqual(ts_link.resolve(), (ROOT / "bin" / "ts").resolve())
+        self.assertEqual(ts_link.resolve(), (ROOT / "tools" / "ts" / "ts").resolve())
         self.assertTrue((self.home / ".config" / "rex" / "wt.lua").is_file())
 
     def test_auto_with_rex_installs_lua_actions_idempotently(self):
@@ -160,11 +160,15 @@ if args[0] == "has-session":
 
         first = self.run_setup(XDG_CONFIG_HOME=str(xdg_config))
         self.assertEqual(first.returncode, 0, first.stderr)
-        for name in ("rxs.lua", "wt.lua"):
+        expected_lua = {
+            "rxs.lua": ROOT / "tools" / "ts" / "rex" / "rxs.lua",
+            "wt.lua": ROOT / "rex" / "wt.lua",
+        }
+        for name, src in expected_lua.items():
             installed = rex_dir / name
             self.assertTrue(installed.is_file())
             self.assertFalse(installed.is_symlink())
-            self.assertEqual(installed.read_text(), (ROOT / "rex" / name).read_text())
+            self.assertEqual(installed.read_text(), src.read_text())
 
         expected_init = (
             'rex.bind("ctrl+j>r", "client.config.reload")\n'
@@ -233,7 +237,7 @@ if args[0] == "has-session":
                 )
                 self.assertEqual(tmux_probe.returncode, 0, (shell, tmux_probe.stdout, tmux_probe.stderr))
                 self.assertEqual((home / ".local" / "bin" / "wt").resolve(), (ROOT / "lib" / "wt-tmux").resolve())
-                self.assertEqual((home / ".local" / "bin" / "ts").resolve(), (ROOT / "lib" / "ts-tmux").resolve())
+                self.assertEqual((home / ".local" / "bin" / "ts").resolve(), (ROOT / "tools" / "ts" / "backends" / "tmux").resolve())
 
 
 if __name__ == "__main__":

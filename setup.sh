@@ -49,12 +49,7 @@ _setup_find_rex() {
 
 _setup_install_rex_config() {
   local repo_root=$1
-  local rex_src="$repo_root/rex"
-  local rex_dir init_lua module
-
-  if [ ! -d "$rex_src" ]; then
-    return 0
-  fi
+  local rex_dir init_lua module src
 
   if [ -n "${REX_CONFIG:-}" ]; then
     init_lua="$REX_CONFIG"
@@ -66,8 +61,14 @@ _setup_install_rex_config() {
 
   mkdir -p "$rex_dir"
   for module in rxs wt; do
-    if [ -f "$rex_src/$module.lua" ]; then
-      cp "$rex_src/$module.lua" "$rex_dir/$module.lua"
+    src=""
+    if [ -f "$repo_root/tools/ts/rex/$module.lua" ]; then
+      src="$repo_root/tools/ts/rex/$module.lua"
+    elif [ -f "$repo_root/rex/$module.lua" ]; then
+      src="$repo_root/rex/$module.lua"
+    fi
+    if [ -n "$src" ]; then
+      cp "$src" "$rex_dir/$module.lua"
       echo "Rex action installed: $rex_dir/$module.lua"
       if [ ! -f "$init_lua" ] || ! grep -Eq "^[[:space:]]*require[[:space:]]*(\([[:space:]]*)?[\"']${module}[\"']" "$init_lua"; then
         if [ -s "$init_lua" ] && [ -n "$(tail -c 1 "$init_lua")" ]; then
