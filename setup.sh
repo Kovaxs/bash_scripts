@@ -137,18 +137,35 @@ _setup_main() {
 
   mkdir -p "$HOME/.local/bin"
 
-  # Use find instead of a glob: zsh aborts on an unmatched glob (nomatch),
-  # whereas bash passes the literal pattern through.
-  find "$source_folder" -mindepth 1 -maxdepth 1 -type f | while IFS= read -r file; do
-    name="$(basename "$file")"
-    if [ "$mode" = "tmux" ] && [ -f "$repo_root/lib/${name}-tmux" ]; then
-      ln -sf "$repo_root/lib/${name}-tmux" "$HOME/.local/bin/$name"
-      echo "Symlink created for: $repo_root/lib/${name}-tmux -> $HOME/.local/bin/$name"
-    else
-      ln -sf "$file" "$HOME/.local/bin/$name"
-      echo "Symlink created for: $file"
-    fi
-  done
+  # Discover tools under tools/<name>/<name>.
+  if [ -d "$repo_root/tools" ]; then
+    find "$repo_root/tools" -mindepth 1 -maxdepth 1 -type d | sort | while IFS= read -r tool_dir; do
+      name="$(basename "$tool_dir")"
+      file="$tool_dir/$name"
+      [ -f "$file" ] || continue
+      if [ "$mode" = "tmux" ] && [ -f "$tool_dir/backends/tmux" ]; then
+        ln -sf "$tool_dir/backends/tmux" "$HOME/.local/bin/$name"
+        echo "Symlink created for: $tool_dir/backends/tmux -> $HOME/.local/bin/$name"
+      else
+        ln -sf "$file" "$HOME/.local/bin/$name"
+        echo "Symlink created for: $file"
+      fi
+    done
+  fi
+
+  # Legacy bin/* lookup while remaining tools are migrated into tools/*.
+  if [ -d "$source_folder" ]; then
+    find "$source_folder" -mindepth 1 -maxdepth 1 -type f | while IFS= read -r file; do
+      name="$(basename "$file")"
+      if [ "$mode" = "tmux" ] && [ -f "$repo_root/lib/${name}-tmux" ]; then
+        ln -sf "$repo_root/lib/${name}-tmux" "$HOME/.local/bin/$name"
+        echo "Symlink created for: $repo_root/lib/${name}-tmux -> $HOME/.local/bin/$name"
+      else
+        ln -sf "$file" "$HOME/.local/bin/$name"
+        echo "Symlink created for: $file"
+      fi
+    done
+  fi
 
   echo "All files have been symlinked to $HOME/.local/bin"
 

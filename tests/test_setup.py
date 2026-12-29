@@ -86,10 +86,16 @@ if args[0] == "has-session":
         self.assertEqual(result.stderr, "")
 
         local_bin = self.home / ".local" / "bin"
-        for name in ("pfzf", "spi", "ts", "wt"):
+        expected_targets = {
+            "pfzf": ROOT / "tools" / "pfzf" / "pfzf",
+            "spi": ROOT / "bin" / "spi",
+            "ts": ROOT / "bin" / "ts",
+            "wt": ROOT / "bin" / "wt",
+        }
+        for name, target in expected_targets.items():
             link = local_bin / name
             self.assertTrue(link.is_symlink(), name)
-            self.assertEqual(link.resolve(), (ROOT / "bin" / name).resolve())
+            self.assertEqual(link.resolve(), target.resolve())
 
         spi_ext = self.home / ".pi" / "agent" / "extensions" / "spi.js"
         self.assertTrue(spi_ext.is_symlink())
