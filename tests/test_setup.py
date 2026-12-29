@@ -3,6 +3,8 @@
 import json
 import os
 from pathlib import Path
+import pty
+import select
 import shutil
 import subprocess
 import tempfile
@@ -69,7 +71,7 @@ if args[0] == "has-session":
         path.chmod(0o755)
         return path
 
-    def run_setup(self, *args, shell=None, source=False, **env):
+    def run_setup(self, *args, shell=None, source=False, input=None, **env):
         merged = {**self.env, **env}
         if source:
             cmd = [shell or "bash", "-c", 'source "$1" "${@:2}"', "_", str(SETUP), *args]
@@ -77,7 +79,7 @@ if args[0] == "has-session":
             cmd = [shell, str(SETUP), *args]
         else:
             cmd = [str(SETUP), *args]
-        return subprocess.run(cmd, cwd=self.root, env=merged, text=True, capture_output=True)
+        return subprocess.run(cmd, cwd=self.root, env=merged, input=input, text=True, capture_output=True)
 
     def test_linux_without_rex_installs_and_falls_back_to_tmux(self):
         result = self.run_setup()
@@ -200,10 +202,120 @@ if args[0] == "has-session":
         help_res = self.run_setup("--help")
         self.assertEqual(help_res.returncode, 0, help_res.stderr)
         self.assertIn("--tmux", help_res.stdout)
+        self.assertIn("--interactive", help_res.stdout)
+        self.assertIn("--list", help_res.stdout)
 
         bad_res = self.run_setup("--bogus")
         self.assertEqual(bad_res.returncode, 2)
         self.assertIn("unknown option", bad_res.stderr)
+
+        bad_tool = self.run_setup("nonexistent")
+        self.assertEqual(bad_tool.returncode, 2)
+        self.assertIn("unknown tool", bad_tool.stderr)
+
+    def test_list_shows_all_tools_with_summaries(self):
+        result = self.run_setup("--list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("pfzf", "spi", "ts", "wt"):
+            self.assertIn(name, result.stdout)
+        self.assertNotIn("CLI tool", result.stdout)
+
+    def test_selective_install_only_links_requested_tools_and_companions(self):
+        self.write_tool("rex", "#!/bin/sh\nexit 0\n")
+        xdg_config = self.root / "xdg-selective"
+        result = self.run_setup("pfzf", "ts", XDG_CONFIG_HOME=str(xdg_config))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        local_bin = self.home / ".local" / "bin"
+        self.assertTrue((local_bin / "pfzf").is_symlink())
+        self.assertTrue((local_bin / "ts").is_symlink())
+        self.assertFalse((local_bin / "wt").exists())
+        self.assertFalse((local_bin / "spi").exists())
+        self.assertFalse((self.home / ".pi" / "agent" / "extensions" / "spi.js").exists())
+        self.assertTrue((xdg_config / "rex" / "rxs.lua").is_file())
+        self.assertFalse((xdg_config / "rex" / "wt.lua").exists())
+        self.assertEqual((xdg_config / "rex" / "init.lua").read_text(), 'require("rxs")\n')
+
+    def test_selective_non_mux_tool_skips_rex_and_tmux_warnings(self):
+        (self.fake_bin / "tmux").unlink()
+        result = self.run_setup("pfzf")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertTrue((self.home / ".local" / "bin" / "pfzf").is_symlink())
+        self.assertFalse((self.home / ".local" / "bin" / "wt").exists())
+
+    def test_rex_init_recognizes_pcall_require(self):
+        self.write_tool("rex", "#!/bin/sh\nexit 0\n")
+        xdg_config = self.root / "xdg-pcall"
+        rex_dir = xdg_config / "rex"
+        rex_dir.mkdir(parents=True)
+        init_lua = rex_dir / "init.lua"
+        existing = 'pcall(require, "rxs")\npcall(require, \'wt\')\n'
+        init_lua.write_text(existing)
+
+        result = self.run_setup(XDG_CONFIG_HOME=str(xdg_config))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(init_lua.read_text(), existing)
+
+    def test_interactive_prompt_fallback_selects_tools_and_backend(self):
+        # Tools sorted alphabetically: pfzf, spi, ts, wt.
+        # Choose: pfzf=n, spi=y, ts=y, wt=n, then backend=2 (tmux).
+        result = self.run_setup("-i", input="n\ny\ny\nn\n2\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        local_bin = self.home / ".local" / "bin"
+        self.assertFalse((local_bin / "pfzf").exists())
+        self.assertTrue((local_bin / "spi").is_symlink())
+        self.assertEqual((local_bin / "ts").resolve(), (ROOT / "tools" / "ts" / "backends" / "tmux").resolve())
+        self.assertFalse((local_bin / "wt").exists())
+        self.assertTrue((self.home / ".pi" / "agent" / "extensions" / "spi.js").is_symlink())
+
+    def test_interactive_cancel_installs_nothing(self):
+        result = self.run_setup("--interactive", input="n\nn\nn\nn\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nothing installed", result.stdout)
+        self.assertFalse((self.home / ".local" / "bin").exists())
+
+    def test_interactive_uses_fzf_on_tty(self):
+        self.write_tool(
+            "fzf",
+            "#!/bin/sh\ngrep -E '^(pfzf|wt)\t'\n",
+        )
+        master_fd, slave_fd = pty.openpty()
+        self.addCleanup(lambda: os.close(master_fd))
+        proc = subprocess.Popen(
+            [str(SETUP), "-i", "--tmux"],
+            cwd=self.root,
+            env=self.env,
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        chunks = []
+        while True:
+            ready, _, _ = select.select([master_fd], [], [], 5.0)
+            if not ready:
+                if proc.poll() is not None:
+                    break
+                continue
+            try:
+                data = os.read(master_fd, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append(data)
+        proc.wait(timeout=10)
+        output = b"".join(chunks).decode(errors="replace")
+        self.assertEqual(proc.returncode, 0, output)
+
+        local_bin = self.home / ".local" / "bin"
+        self.assertTrue((local_bin / "pfzf").is_symlink())
+        self.assertEqual((local_bin / "wt").resolve(), (ROOT / "tools" / "wt" / "backends" / "tmux").resolve())
+        self.assertFalse((local_bin / "ts").exists())
+        self.assertFalse((local_bin / "spi").exists())
 
     def test_sourcing_in_bash_and_zsh(self):
         shells = ["bash"] + (["zsh"] if ZSH else [])
