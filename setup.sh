@@ -170,7 +170,7 @@ _setup_main() {
   echo "All files have been symlinked to $HOME/.local/bin"
 
   # spi needs a tiny Pi extension to report the active session without guessing.
-  local extension_source="$repo_root/pi-extensions/spi.js"
+  local extension_source="$repo_root/tools/spi/pi-extension/spi.js"
   if [ -f "$extension_source" ]; then
     local pi_extensions="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions"
     mkdir -p "$pi_extensions"

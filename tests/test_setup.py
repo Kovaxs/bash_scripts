@@ -88,7 +88,7 @@ if args[0] == "has-session":
         local_bin = self.home / ".local" / "bin"
         expected_targets = {
             "pfzf": ROOT / "tools" / "pfzf" / "pfzf",
-            "spi": ROOT / "bin" / "spi",
+            "spi": ROOT / "tools" / "spi" / "spi",
             "ts": ROOT / "bin" / "ts",
             "wt": ROOT / "bin" / "wt",
         }
@@ -99,7 +99,7 @@ if args[0] == "has-session":
 
         spi_ext = self.home / ".pi" / "agent" / "extensions" / "spi.js"
         self.assertTrue(spi_ext.is_symlink())
-        self.assertEqual(spi_ext.resolve(), (ROOT / "pi-extensions" / "spi.js").resolve())
+        self.assertEqual(spi_ext.resolve(), (ROOT / "tools" / "spi" / "pi-extension" / "spi.js").resolve())
         self.assertFalse((self.home / ".config" / "rex").exists())
 
         if GIT:
