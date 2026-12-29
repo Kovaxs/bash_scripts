@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
+# summary: Manage Git worktrees with optional nvim + pi split in Rex or tmux
 # Dispatch wt to Rex when a local Rex server is available, or fall back to tmux.
 
-wt_root="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
-wt_lib="$wt_root/lib"
-source "$wt_root/shared/rex-detect.bash" || exit 1
+wt_dir="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+source "$wt_dir/../../shared/rex-detect.bash" || exit 1
 
 # Internal picker subcommands belong strictly to rex/wt.lua.
 case ${1:-} in
     --picker-list|--picker-open)
-        exec "$wt_lib/wt-rex" "$@"
+        exec "$wt_dir/backends/rex" "$@"
         ;;
 esac
 
 case ${WT_BACKEND:-auto} in
     rex)
-        exec "$wt_lib/wt-rex" "$@"
+        exec "$wt_dir/backends/rex" "$@"
         ;;
     tmux)
-        exec "$wt_lib/wt-tmux" "$@"
+        exec "$wt_dir/backends/tmux" "$@"
         ;;
     auto|'')
         ;;
@@ -28,11 +28,11 @@ case ${WT_BACKEND:-auto} in
 esac
 
 if [[ -n ${TMUX:-} ]]; then
-    exec "$wt_lib/wt-tmux" "$@"
+    exec "$wt_dir/backends/tmux" "$@"
 fi
 
 if [[ -n ${REX_BLOCK:-} ]] || rex_server_available; then
-    exec "$wt_lib/wt-rex" "$@"
+    exec "$wt_dir/backends/rex" "$@"
 fi
 
-exec "$wt_lib/wt-tmux" "$@"
+exec "$wt_dir/backends/tmux" "$@"

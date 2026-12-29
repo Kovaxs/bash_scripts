@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-wt_lib="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
-source "$wt_lib/../shared/tmux-session.bash" || exit 1
+wt_backend_dir="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+source "$wt_backend_dir/../../../shared/tmux-session.bash" || exit 1
 
 usage() {
     cat <<'EOF'
@@ -291,7 +291,7 @@ create_workspace() {
         fi
     fi
 
-    local pi_launcher="$wt_lib/wt-pi.py" pi_base="${repo_root##*/}_$workspace"
+    local pi_launcher="$wt_backend_dir/pi-launch.py" pi_base="${repo_root##*/}_$workspace"
     session=$(session_name "$workspace")
     if [[ $reattach == true ]]; then
         if [[ $mode == --session ]]; then

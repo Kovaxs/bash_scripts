@@ -13,7 +13,7 @@ import unittest
 TOOL_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TS = TOOL_DIR / "ts"
-WT = REPO_ROOT / "bin" / "wt"
+WT = REPO_ROOT / "tools" / "wt" / "wt"
 REX = shutil.which("rex") or "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 
 

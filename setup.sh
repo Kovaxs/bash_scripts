@@ -64,8 +64,8 @@ _setup_install_rex_config() {
     src=""
     if [ -f "$repo_root/tools/ts/rex/$module.lua" ]; then
       src="$repo_root/tools/ts/rex/$module.lua"
-    elif [ -f "$repo_root/rex/$module.lua" ]; then
-      src="$repo_root/rex/$module.lua"
+    elif [ -f "$repo_root/tools/wt/rex/$module.lua" ]; then
+      src="$repo_root/tools/wt/rex/$module.lua"
     fi
     if [ -n "$src" ]; then
       cp "$src" "$rex_dir/$module.lua"
@@ -120,7 +120,7 @@ _setup_main() {
     esac
   done
 
-  local source_folder="$repo_root/bin"
+  local source_folder="$repo_root/tools"
   if [ ! -d "$source_folder" ]; then
     echo "Source folder not found: $source_folder" >&2
     return 1
@@ -139,34 +139,18 @@ _setup_main() {
   mkdir -p "$HOME/.local/bin"
 
   # Discover tools under tools/<name>/<name>.
-  if [ -d "$repo_root/tools" ]; then
-    find "$repo_root/tools" -mindepth 1 -maxdepth 1 -type d | sort | while IFS= read -r tool_dir; do
-      name="$(basename "$tool_dir")"
-      file="$tool_dir/$name"
-      [ -f "$file" ] || continue
-      if [ "$mode" = "tmux" ] && [ -f "$tool_dir/backends/tmux" ]; then
-        ln -sf "$tool_dir/backends/tmux" "$HOME/.local/bin/$name"
-        echo "Symlink created for: $tool_dir/backends/tmux -> $HOME/.local/bin/$name"
-      else
-        ln -sf "$file" "$HOME/.local/bin/$name"
-        echo "Symlink created for: $file"
-      fi
-    done
-  fi
-
-  # Legacy bin/* lookup while remaining tools are migrated into tools/*.
-  if [ -d "$source_folder" ]; then
-    find "$source_folder" -mindepth 1 -maxdepth 1 -type f | while IFS= read -r file; do
-      name="$(basename "$file")"
-      if [ "$mode" = "tmux" ] && [ -f "$repo_root/lib/${name}-tmux" ]; then
-        ln -sf "$repo_root/lib/${name}-tmux" "$HOME/.local/bin/$name"
-        echo "Symlink created for: $repo_root/lib/${name}-tmux -> $HOME/.local/bin/$name"
-      else
-        ln -sf "$file" "$HOME/.local/bin/$name"
-        echo "Symlink created for: $file"
-      fi
-    done
-  fi
+  find "$repo_root/tools" -mindepth 1 -maxdepth 1 -type d | sort | while IFS= read -r tool_dir; do
+    name="$(basename "$tool_dir")"
+    file="$tool_dir/$name"
+    [ -f "$file" ] || continue
+    if [ "$mode" = "tmux" ] && [ -f "$tool_dir/backends/tmux" ]; then
+      ln -sf "$tool_dir/backends/tmux" "$HOME/.local/bin/$name"
+      echo "Symlink created for: $tool_dir/backends/tmux -> $HOME/.local/bin/$name"
+    else
+      ln -sf "$file" "$HOME/.local/bin/$name"
+      echo "Symlink created for: $file"
+    fi
+  done
 
   echo "All files have been symlinked to $HOME/.local/bin"
 

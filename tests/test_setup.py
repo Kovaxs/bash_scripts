@@ -90,7 +90,7 @@ if args[0] == "has-session":
             "pfzf": ROOT / "tools" / "pfzf" / "pfzf",
             "spi": ROOT / "tools" / "spi" / "spi",
             "ts": ROOT / "tools" / "ts" / "ts",
-            "wt": ROOT / "bin" / "wt",
+            "wt": ROOT / "tools" / "wt" / "wt",
         }
         for name, target in expected_targets.items():
             link = local_bin / name
@@ -138,14 +138,14 @@ if args[0] == "has-session":
         self.assertEqual(result.returncode, 0, result.stderr)
         wt_link = self.home / ".local" / "bin" / "wt"
         ts_link = self.home / ".local" / "bin" / "ts"
-        self.assertEqual(wt_link.resolve(), (ROOT / "lib" / "wt-tmux").resolve())
+        self.assertEqual(wt_link.resolve(), (ROOT / "tools" / "wt" / "backends" / "tmux").resolve())
         self.assertEqual(ts_link.resolve(), (ROOT / "tools" / "ts" / "backends" / "tmux").resolve())
         self.assertFalse((self.home / ".config" / "rex").exists())
 
         # Switching back to --auto restores wt and ts dispatchers.
         auto_result = self.run_setup("--auto")
         self.assertEqual(auto_result.returncode, 0, auto_result.stderr)
-        self.assertEqual(wt_link.resolve(), (ROOT / "bin" / "wt").resolve())
+        self.assertEqual(wt_link.resolve(), (ROOT / "tools" / "wt" / "wt").resolve())
         self.assertEqual(ts_link.resolve(), (ROOT / "tools" / "ts" / "ts").resolve())
         self.assertTrue((self.home / ".config" / "rex" / "wt.lua").is_file())
 
@@ -162,7 +162,7 @@ if args[0] == "has-session":
         self.assertEqual(first.returncode, 0, first.stderr)
         expected_lua = {
             "rxs.lua": ROOT / "tools" / "ts" / "rex" / "rxs.lua",
-            "wt.lua": ROOT / "rex" / "wt.lua",
+            "wt.lua": ROOT / "tools" / "wt" / "rex" / "wt.lua",
         }
         for name, src in expected_lua.items():
             installed = rex_dir / name
@@ -226,7 +226,7 @@ if args[0] == "has-session":
                 )
                 self.assertEqual(probe.returncode, 0, (shell, probe.stdout, probe.stderr))
                 self.assertTrue((home / ".local" / "bin" / "wt").is_symlink())
-                self.assertEqual((home / ".local" / "bin" / "wt").resolve(), (ROOT / "bin" / "wt").resolve())
+                self.assertEqual((home / ".local" / "bin" / "wt").resolve(), (ROOT / "tools" / "wt" / "wt").resolve())
 
                 tmux_probe = subprocess.run(
                     [shell, "-c", 'source "$1" --tmux', "_", str(SETUP)],
@@ -236,7 +236,7 @@ if args[0] == "has-session":
                     capture_output=True,
                 )
                 self.assertEqual(tmux_probe.returncode, 0, (shell, tmux_probe.stdout, tmux_probe.stderr))
-                self.assertEqual((home / ".local" / "bin" / "wt").resolve(), (ROOT / "lib" / "wt-tmux").resolve())
+                self.assertEqual((home / ".local" / "bin" / "wt").resolve(), (ROOT / "tools" / "wt" / "backends" / "tmux").resolve())
                 self.assertEqual((home / ".local" / "bin" / "ts").resolve(), (ROOT / "tools" / "ts" / "backends" / "tmux").resolve())
 
 

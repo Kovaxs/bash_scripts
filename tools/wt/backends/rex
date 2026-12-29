@@ -9,7 +9,7 @@ Create a checkout in ~/wt_worktrees/<repo>/NAME, or reopen a registered checkout
 with --reattach (omit NAME for fzf). New branches start from the current HEAD
 unless --from REV is given. --window uses the calling Rex session.
 --pi opens nvim and a named Pi side by side. Reuse never reruns a command.
-Ctrl-J then t opens the native picker when the rex/wt.lua action is installed.
+Ctrl-J then t opens the native picker when the wt.lua action is installed.
 Set WT_BACKEND=tmux or WT_BACKEND=rex to override automatic backend selection.
 """
 import fcntl
@@ -203,7 +203,7 @@ def layout(path, command, pi, repo):
     for exe in ('nvim', 'pi'):
         if not shutil.which(exe):
             raise Error(f'--pi requires {exe} on PATH')
-    launcher = Path(__file__).resolve().with_name('wt-pi.py')
+    launcher = Path(__file__).resolve().with_name('pi-launch.py')
     return {'split': {'direction': 'horizontal', 'ratio': 0.5, 'before': terminal([shutil.which('nvim')]),
                       'after': terminal([sys.executable, str(launcher), workspace_label(repo, path), shutil.which('pi')])}}
 

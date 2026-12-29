@@ -1,4 +1,4 @@
-"""Exercise bin/wt backend selection and automatic tmux fallback."""
+"""Exercise wt backend selection and automatic tmux fallback."""
 
 import json
 import os
@@ -9,8 +9,8 @@ import tempfile
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[1]
-WT = ROOT / "bin" / "wt"
+TOOL_DIR = Path(__file__).resolve().parents[1]
+WT = TOOL_DIR / "wt"
 GIT = shutil.which("git")
 
 
@@ -181,7 +181,7 @@ elif "session.create" in sys.argv:
         self.assertEqual(json.loads(result.stdout), {"session_id": "session:bin-dir"})
         self.assertTrue(self.rex_log.exists())
 
-        # Auto backend detection in lib/rex-detect.bash also discovers rex via REX_BIN_DIR.
+        # Auto backend detection in shared/rex-detect.bash also discovers rex via REX_BIN_DIR.
         self.rex_log.unlink()
         auto_res = self.run_wt(
             "--session", "--reattach", self.repo.name,
