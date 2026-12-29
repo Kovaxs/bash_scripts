@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Dispatch wt to Rex when a local Rex server is available, or fall back to tmux.
 
-wt_lib="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib"
-source "$wt_lib/rex-detect.bash" || exit 1
+wt_root="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
+wt_lib="$wt_root/lib"
+source "$wt_root/shared/rex-detect.bash" || exit 1
 
 # Internal picker subcommands belong strictly to rex/wt.lua.
 case ${1:-} in

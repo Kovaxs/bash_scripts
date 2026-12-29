@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 wt_lib="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
-source "$wt_lib/tmux-session.bash" || exit 1
+source "$wt_lib/../shared/tmux-session.bash" || exit 1
 
 usage() {
     cat <<'EOF'

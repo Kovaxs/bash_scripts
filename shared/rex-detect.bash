@@ -1,4 +1,4 @@
-# Shared Rex detection helpers for bin/wt and bin/ts.
+# Shared Rex detection helpers for ts and wt.
 
 find_rex() {
     local exe

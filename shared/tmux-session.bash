@@ -1,4 +1,4 @@
-# Shared by lib/ts-tmux and lib/wt-tmux.
+# Shared tmux session helpers for ts and wt.
 open_session() {
     local selected=$1
     local selected_name=$2

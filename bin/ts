@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Dispatch ts to Rex when a local Rex server is available, or fall back to tmux.
 
-ts_lib="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib"
-source "$ts_lib/rex-detect.bash" || exit 1
+ts_root="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
+ts_lib="$ts_root/lib"
+source "$ts_root/shared/rex-detect.bash" || exit 1
 
 # Internal picker subcommands belong strictly to rex/rxs.lua.
 case ${1:-} in
