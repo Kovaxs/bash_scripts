@@ -10,8 +10,10 @@ import time
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[1]
-BIN = ROOT / "bin"
+TOOL_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[3]
+TS = TOOL_DIR / "ts"
+WT = REPO_ROOT / "tools" / "wt" / "wt"
 REX = shutil.which("rex") or "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 
 
@@ -25,8 +27,8 @@ class DirectorySessionTests(unittest.TestCase):
         commands = self.home / "bin"
         commands.mkdir()
         # setup.sh installs symlinks, so exercise the same helper lookup here.
-        for name in ("ts", "wt"):
-            (commands / name).symlink_to(BIN / name)
+        (commands / "ts").symlink_to(TS)
+        (commands / "wt").symlink_to(WT)
         for name, script in {
             "uname": "#!/bin/sh\necho Linux\n",
             "fzf": "#!/bin/sh\nhead -n 1\n",
@@ -159,7 +161,7 @@ class TsRexTests(unittest.TestCase):
             (projects / "not a directory").touch()
             localbin = home / ".local/bin"
             localbin.mkdir(parents=True)
-            (localbin / "ts").symlink_to(BIN / "ts")
+            (localbin / "ts").symlink_to(TS)
 
             sock = "unix://" + str(home / "rex.sock")
             env = {k: v for k, v in os.environ.items() if not k.startswith(("REX_", "TMUX", "TS_"))}

@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
+# summary: Open or jump to a project session in Rex or tmux
 # Dispatch ts to Rex when a local Rex server is available, or fall back to tmux.
 
-ts_lib="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib"
-source "$ts_lib/rex-detect.bash" || exit 1
+ts_dir="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+source "$ts_dir/../../shared/rex-detect.bash" || exit 1
 
 # Internal picker subcommands belong strictly to rex/rxs.lua.
 case ${1:-} in
     --picker-list|--picker-open)
-        exec "$ts_lib/ts-rex" "$@"
+        exec "$ts_dir/backends/rex" "$@"
         ;;
 esac
 
 case ${TS_BACKEND:-auto} in
     rex)
-        exec "$ts_lib/ts-rex" "$@"
+        exec "$ts_dir/backends/rex" "$@"
         ;;
     tmux)
-        exec "$ts_lib/ts-tmux" "$@"
+        exec "$ts_dir/backends/tmux" "$@"
         ;;
     auto|'')
         ;;
@@ -27,11 +28,11 @@ case ${TS_BACKEND:-auto} in
 esac
 
 if [[ -n ${TMUX:-} ]]; then
-    exec "$ts_lib/ts-tmux" "$@"
+    exec "$ts_dir/backends/tmux" "$@"
 fi
 
 if [[ -n ${REX_BLOCK:-} ]] || rex_server_available; then
-    exec "$ts_lib/ts-rex" "$@"
+    exec "$ts_dir/backends/rex" "$@"
 fi
 
-exec "$ts_lib/ts-tmux" "$@"
+exec "$ts_dir/backends/tmux" "$@"

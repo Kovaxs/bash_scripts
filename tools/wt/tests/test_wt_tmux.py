@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 
-WT_TMUX = Path(__file__).resolve().parents[1] / "lib" / "wt-tmux"
+WT_TMUX = Path(__file__).resolve().parents[1] / "backends" / "tmux"
 GIT = shutil.which("git")
 
 

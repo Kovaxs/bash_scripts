@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# summary: Fuzzy-search pass entries and copy to clipboard
 
 set -euo pipefail
 

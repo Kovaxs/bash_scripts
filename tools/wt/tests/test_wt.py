@@ -8,8 +8,8 @@ import tempfile
 import time
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-WT = ROOT / 'bin/wt'
+TOOL_DIR = Path(__file__).resolve().parents[1]
+WT = TOOL_DIR / 'wt'
 REX = shutil.which('rex') or '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex'
 
 
@@ -38,7 +38,7 @@ class Worktrees(unittest.TestCase):
         self.git('config', 'user.name', 'Test')
         self.git('commit', '--allow-empty', '-m', 'base')
         config = self.home / 'init.lua'
-        shutil.copy(ROOT / 'rex/wt.lua', self.home)
+        shutil.copy(TOOL_DIR / 'rex/wt.lua', self.home)
         # Substitute the GUI prompts and app focus only. A CLI action may not
         # supply a focused block, so simulate the ID the key binding receives.
         config.write_text('''
@@ -284,7 +284,7 @@ class RemoteWorktrees(unittest.TestCase):
             ):
                 sp.run(args, cwd=remote_repo, env=base_env, check=True, capture_output=True)
 
-            shutil.copy(ROOT / 'rex/wt.lua', mac_home)
+            shutil.copy(TOOL_DIR / 'rex/wt.lua', mac_home)
             config = mac_home / 'init.lua'
             config.write_text(f'''
 local real_exec = rex.exec

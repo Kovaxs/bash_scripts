@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+TOOL_DIR = Path(__file__).resolve().parents[1]
 STARTED = "Fri Nov 13 23:59:29 2026"
 
 
@@ -61,7 +61,7 @@ esac
             path.chmod(0o755)
 
     def run_spi(self, *args):
-        return subprocess.run([str(ROOT / "bin" / "spi"), *args], env=self.env,
+        return subprocess.run([str(TOOL_DIR / "spi"), *args], env=self.env,
                               text=True, capture_output=True, timeout=10)
 
     def register(self, pid=101, **overrides):
@@ -210,7 +210,7 @@ emit("session_shutdown"); // Idempotent.
             result = subprocess.run(["node", "--input-type=module"], input=script,
                                     text=True, capture_output=True, timeout=15,
                                     env={**os.environ, "XDG_CACHE_HOME": directory,
-                                         "SPI_EXTENSION": str(ROOT / "pi-extensions" / "spi.js")})
+                                         "SPI_EXTENSION": str(TOOL_DIR / "pi-extension" / "spi.js")})
             self.assertEqual(result.returncode, 0, result.stderr)
 
 

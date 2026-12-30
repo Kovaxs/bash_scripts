@@ -9,9 +9,9 @@ import tempfile
 import time
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-MODULE = ROOT / 'rex/rxs.lua'
-TS = ROOT / 'bin/ts'
+TOOL_DIR = Path(__file__).resolve().parents[1]
+MODULE = TOOL_DIR / 'rex/rxs.lua'
+TS = TOOL_DIR / 'ts'
 REX = shutil.which('rex') or '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex'
 
 
