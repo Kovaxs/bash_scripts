@@ -1,4 +1,4 @@
-"""Exercise setup.sh across Linux without Rex, tmux mode, Rex mode, bash, and zsh."""
+"""Exercise setup.sh across POSIX sh, dash, bash, zsh, tmux mode, and Rex mode."""
 
 import json
 import os
@@ -14,6 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SETUP = ROOT / "setup.sh"
 GIT = shutil.which("git")
+DASH = shutil.which("dash")
 ZSH = shutil.which("zsh")
 
 
@@ -317,17 +318,52 @@ if args[0] == "has-session":
         self.assertFalse((local_bin / "ts").exists())
         self.assertFalse((local_bin / "spi").exists())
 
+    def test_running_with_posix_sh_and_dash(self):
+        shells = ["/bin/sh"] + ([DASH] if DASH else [])
+        for shell in shells:
+            with self.subTest(shell=shell):
+                home = self.root / f"home-{Path(shell).name}"
+                home.mkdir()
+                self.write_tool("rex", "#!/bin/sh\nexit 0\n")
+                xdg_config = home / "xdg"
+
+                list_res = self.run_setup("--list", shell=shell, HOME=str(home))
+                self.assertEqual(list_res.returncode, 0, (shell, list_res.stderr))
+                for name in ("pfzf", "spi", "ts", "wt"):
+                    self.assertIn(name, list_res.stdout)
+
+                auto_res = self.run_setup(shell=shell, HOME=str(home), XDG_CONFIG_HOME=str(xdg_config))
+                self.assertEqual(auto_res.returncode, 0, (shell, auto_res.stderr))
+                self.assertEqual((home / ".local" / "bin" / "wt").resolve(), (ROOT / "tools" / "wt" / "wt").resolve())
+                self.assertTrue((xdg_config / "rex" / "wt.lua").is_file())
+
+                inter_res = self.run_setup(
+                    "-i",
+                    shell=shell,
+                    HOME=str(home),
+                    input="y\nn\ny\nn\n2\n",
+                )
+                self.assertEqual(inter_res.returncode, 0, (shell, inter_res.stderr))
+                self.assertEqual(
+                    (home / ".local" / "bin" / "ts").resolve(),
+                    (ROOT / "tools" / "ts" / "backends" / "tmux").resolve(),
+                )
+
     def test_sourcing_in_bash_and_zsh(self):
         shells = ["bash"] + (["zsh"] if ZSH else [])
         for shell in shells:
             with self.subTest(shell=shell):
                 home = self.root / f"home-{shell}"
                 home.mkdir()
+                if shell == "bash":
+                    leak_check = 'test -z "$(compgen -v _setup_)" && test -z "$(compgen -A function _setup_)"'
+                else:
+                    leak_check = 'test -z "${(k)parameters[(I)_setup_*]}${(k)functions[(I)_setup_*]}"'
                 probe = subprocess.run(
                     [
                         shell,
                         "-c",
-                        'source "$1" && ! type _setup_main >/dev/null 2>&1 && test -z "${_setup_status:-}"',
+                        f'source "$1" && ! type _setup_main >/dev/null 2>&1 && {leak_check}',
                         "_",
                         str(SETUP),
                     ],
@@ -350,6 +386,19 @@ if args[0] == "has-session":
                 self.assertEqual(tmux_probe.returncode, 0, (shell, tmux_probe.stdout, tmux_probe.stderr))
                 self.assertEqual((home / ".local" / "bin" / "wt").resolve(), (ROOT / "tools" / "wt" / "backends" / "tmux").resolve())
                 self.assertEqual((home / ".local" / "bin" / "ts").resolve(), (ROOT / "tools" / "ts" / "backends" / "tmux").resolve())
+
+        if ZSH:
+            home = self.root / "home-zsh-emulate-sh"
+            home.mkdir()
+            emulate_probe = subprocess.run(
+                [ZSH, "-c", 'emulate sh -c \'source "$1" pfzf\'', "_", str(SETUP)],
+                cwd=self.root,
+                env={**self.env, "HOME": str(home)},
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(emulate_probe.returncode, 0, (emulate_probe.stdout, emulate_probe.stderr))
+            self.assertTrue((home / ".local" / "bin" / "pfzf").is_symlink())
 
 
 if __name__ == "__main__":
